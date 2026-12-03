@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Any
 
 from .apps_builder import build_all_micro_apps
 from .autonomous_ops import (
+    build_blogger_brief_html,
     evolve_daily_market_brief,
     publish_to_google_blogger_if_enabled,
     verify_google_oauth_auto_login,
@@ -128,17 +130,22 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
 
     # 5. Run automated SEO & integrity audit + Google OAuth auto-login check
     audit = audit_dist(cfg)
-    google_auth = {"ok": False, "reason": "dry_run"} if cfg.dry_run else verify_google_oauth_auto_login()
-    blogger_pub = {"published": False, "reason": "skipped"}
-    if not cfg.dry_run and google_auth.get("ok") and google_auth.get("has_blogger"):
-        import os
+    # M-06: Blogger is opt-in (ENABLE_BLOGGER_PUBLISH=true), live FX only, one post per KST day.
+    blogger_enabled = os.environ.get("ENABLE_BLOGGER_PUBLISH", "false").strip().lower() == "true"
+    google_auth: dict[str, Any] = {"ok": False, "reason": "dry_run" if cfg.dry_run else "blogger_disabled"}
+    blogger_pub: dict[str, Any] = {"published": False, "reason": "disabled" if not blogger_enabled else "skipped"}
+    if not cfg.dry_run and blogger_enabled:
+        google_auth = verify_google_oauth_auto_login()
         blog_id = os.environ.get("BLOGGER_BLOG_ID", "").strip()
-        if blog_id:
+        if market["fx_source"] != "live_frankfurter_ecb_api":
+            blogger_pub = {"published": False, "reason": "no_live_data"}
+        elif google_auth.get("ok") and google_auth.get("has_blogger") and blog_id:
             blogger_pub = publish_to_google_blogger_if_enabled(
                 google_auth["access_token"],
                 blog_id,
-                f"Passive Income & FX Brief ({updated})",
-                f"<p>Today's Regime: {evolution_entry['fx_regime']}. Full tools at <a href='{cfg.site_url}/{brief_rel}'>{cfg.site_url}</a>.</p>",
+                f"US dollar exchange rates and savings note ({market['fx_date']})",
+                build_blogger_brief_html(cfg, market, brief_rel),
+                ledger_dir=cfg.data_dir,
             )
 
     summary = {

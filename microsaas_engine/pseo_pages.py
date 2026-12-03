@@ -469,6 +469,11 @@ def build_core_pages(
       <p>All calculators, cash-flow models, dividend projections, and Public Domain POD checklists on WealthStack Studio are provided strictly for educational and illustrative purposes. Nothing on this website constitutes regulated financial, investment, tax, or legal advice.</p>
       <p>When investing in stocks, ETFs, or real estate, your capital is at risk and past performance does not guarantee future returns. For Print-on-Demand sellers, always verify active trademarks separately from expired copyrights before listing products on commercial marketplaces.</p>
     </section>
+    <section class="card" id="affiliate">
+      <h2>Affiliate Disclosure</h2>
+      <p>Some links on this site may be affiliate links. If you buy through them, we may earn a commission at no extra cost to you. Affiliate links are always labeled with this disclosure right above the link, and a partner never changes how a calculator works or what it shows.</p>
+      <p>The CSV template download is a free file published from this site's own repository. It is not an affiliate offer.</p>
+    </section>
     """
 
     terms_body = """

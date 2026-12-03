@@ -22,12 +22,13 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
       <h1>Clutch — Driving Instructor &amp; Learner Manager</h1>
       <p class="muted">Manage active learners, lesson bookings, skill readiness toggles, and monthly revenue directly in your browser. All data saves automatically to your device with 1-click JSON backup and printable student progress sheets.</p>
       <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px" class="no-print">
-        <button class="btn" type="button" onclick="exportClutchJSON()">Export Backup (JSON)</button>
-        <button class="btn secondary" type="button" onclick="document.getElementById('importFile').click()">Import Backup</button>
-        <input id="importFile" type="file" accept=".json" style="display:none" onchange="importClutchJSON(event)">
-        <button class="btn secondary" type="button" onclick="window.print()">Print Progress Report</button>
-        <button class="btn secondary" type="button" onclick="resetDemoData()">Load Demo Students</button>
+        <button class="btn" type="button" id="clutchExport">Export Backup (JSON)</button>
+        <button class="btn secondary" type="button" id="clutchImport">Import Backup</button>
+        <input id="importFile" type="file" accept=".json,application/json" style="display:none">
+        <button class="btn secondary" type="button" id="clutchPrint">Print Progress Report</button>
+        <button class="btn secondary" type="button" id="clutchDemo">Load Demo Students</button>
       </div>
+      <p id="clutchStatus" class="muted" role="status" aria-live="polite"></p>
     </section>
 
     <div class="kpi-grid">
@@ -42,9 +43,9 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
     <div class="grid-2">
       <section class="card no-print">
         <h2>Add New Learner</h2>
-        <form id="studentForm" onsubmit="addStudent(event)">
-          <label>Learner Full Name<input id="sName" required placeholder="e.g. Alex Carter"></label>
-          <label>Phone / Contact<input id="sPhone" placeholder="e.g. +1 555-0192"></label>
+        <form id="studentForm">
+          <label>Learner Full Name<input id="sName" required maxlength="80" placeholder="e.g. Alex Carter"></label>
+          <label>Phone / Contact<input id="sPhone" maxlength="40" placeholder="e.g. +1 555-0192"></label>
           <label>Hourly Lesson Rate (USD)<input id="sRate" type="number" min="10" step="1" value="65"></label>
           <label>Target Driving Test Date<input id="sTestDate" type="date"></label>
           <button class="btn green" type="submit">Add Learner</button>
@@ -53,11 +54,11 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
 
       <section class="card no-print">
         <h2>Book a Lesson (Calendar)</h2>
-        <form id="lessonForm" onsubmit="bookLesson(event)">
+        <form id="lessonForm">
           <label>Select Learner<select id="lStudent" required></select></label>
           <label>Lesson Date &amp; Time<input id="lDateTime" type="datetime-local" required></label>
           <label>Duration (Hours)<input id="lHours" type="number" min="0.5" max="4" step="0.5" value="2"></label>
-          <label>Focus Topic<input id="lTopic" placeholder="e.g. Parallel parking &amp; highway merge"></label>
+          <label>Focus Topic<input id="lTopic" maxlength="120" placeholder="e.g. Parallel parking &amp; highway merge"></label>
           <button class="btn" type="submit">Schedule Lesson</button>
         </form>
       </section>
@@ -88,8 +89,14 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
     </section>
 
     <script>
+    (function() {{
+    "use strict";
+    // M-04: every value is written with textContent / DOM nodes (no innerHTML with user data),
+    // and both localStorage and imported backups pass the same schema check before use.
     const SKILLS = ["Controls", "City Traffic", "Parallel Park", "Highway", "Mock Test"];
     const STORAGE_KEY = "wealthstack_clutch_v1";
+    const LIMITS = {{ students: 500, lessons: 5000, name: 80, phone: 40, date: 20, topic: 120 }};
+    const ID_RE = /^[A-Za-z0-9_-]{{1,40}}$/;
 
     function defaultState() {{
       return {{
@@ -99,33 +106,78 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
           {{ id: "st3", name: "Sofia Patel", phone: "555-0123", rate: 65, testDate: "2027-02-22", skills: [true, false, false, false, false] }}
         ],
         lessons: [
-          {{ id: "ls1", studentId: "st1", dt: "2026-11-24T10:00", hours: 2, topic: "Parallel parking &amp; hill starts", fee: 130 }},
+          {{ id: "ls1", studentId: "st1", dt: "2026-11-24T10:00", hours: 2, topic: "Parallel parking & hill starts", fee: 130 }},
           {{ id: "ls2", studentId: "st2", dt: "2026-11-25T14:30", hours: 1.5, topic: "Full 45-min mock exam route", fee: 105 }}
         ]
       }};
     }}
 
+    function str(v, max) {{ return typeof v === "string" && v.length <= max; }}
+    function num(v, lo, hi) {{ return typeof v === "number" && isFinite(v) && v >= lo && v <= hi; }}
+
+    // Returns a clean copy (only known keys) or null when anything is off.
+    function validateState(raw) {{
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      if (!Array.isArray(raw.students) || !Array.isArray(raw.lessons)) return null;
+      if (raw.students.length > LIMITS.students || raw.lessons.length > LIMITS.lessons) return null;
+      const students = [];
+      const ids = new Set();
+      for (const s of raw.students) {{
+        if (!s || typeof s !== "object") return null;
+        if (!str(s.id, 40) || !ID_RE.test(s.id) || ids.has(s.id)) return null;
+        if (!str(s.name, LIMITS.name) || !s.name.trim()) return null;
+        if (!str(s.phone, LIMITS.phone) || !str(s.testDate, LIMITS.date)) return null;
+        if (!num(s.rate, 0, 10000)) return null;
+        if (!Array.isArray(s.skills) || s.skills.length !== SKILLS.length || !s.skills.every(b => typeof b === "boolean")) return null;
+        ids.add(s.id);
+        students.push({{ id: s.id, name: s.name, phone: s.phone, rate: s.rate, testDate: s.testDate, skills: s.skills.slice() }});
+      }}
+      const lessons = [];
+      for (const l of raw.lessons) {{
+        if (!l || typeof l !== "object") return null;
+        if (!str(l.id, 40) || !ID_RE.test(l.id) || !ids.has(l.studentId)) return null;
+        if (!str(l.dt, LIMITS.date) || !str(l.topic, LIMITS.topic)) return null;
+        if (!num(l.hours, 0, 24) || !num(l.fee, 0, 1000000)) return null;
+        lessons.push({{ id: l.id, studentId: l.studentId, dt: l.dt, hours: l.hours, topic: l.topic, fee: l.fee }});
+      }}
+      return {{ students, lessons }};
+    }}
+
     let state = (() => {{
       try {{
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        if (raw) {{
+          const ok = validateState(JSON.parse(raw));
+          if (ok) return ok;
+        }}
       }} catch (e) {{}}
       return defaultState();
     }})();
 
+    function setStatus(msg) {{ document.getElementById("clutchStatus").textContent = msg; }}
+
     function save() {{
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      try {{ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }} catch (e) {{}}
       render();
+    }}
+
+    function el(tag, attrs, text) {{
+      const node = document.createElement(tag);
+      if (attrs) for (const k of Object.keys(attrs)) node.setAttribute(k, attrs[k]);
+      if (text !== undefined) node.textContent = text;
+      return node;
     }}
 
     function addStudent(e) {{
       e.preventDefault();
+      const name = document.getElementById("sName").value.trim().slice(0, LIMITS.name);
+      if (!name) return;
       state.students.push({{
         id: "st" + Date.now(),
-        name: document.getElementById("sName").value.trim(),
-        phone: document.getElementById("sPhone").value.trim(),
-        rate: Number(document.getElementById("sRate").value) || 65,
-        testDate: document.getElementById("sTestDate").value || "TBD",
+        name,
+        phone: document.getElementById("sPhone").value.trim().slice(0, LIMITS.phone),
+        rate: Math.min(Math.max(Number(document.getElementById("sRate").value) || 65, 0), 10000),
+        testDate: (document.getElementById("sTestDate").value || "TBD").slice(0, LIMITS.date),
         skills: [false, false, false, false, false]
       }});
       e.target.reset();
@@ -151,13 +203,13 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
       const sid = document.getElementById("lStudent").value;
       const st = state.students.find(x => x.id === sid);
       if (!st) return;
-      const hours = Number(document.getElementById("lHours").value) || 1;
+      const hours = Math.min(Math.max(Number(document.getElementById("lHours").value) || 1, 0), 24);
       state.lessons.push({{
         id: "ls" + Date.now(),
         studentId: sid,
-        dt: document.getElementById("lDateTime").value,
+        dt: document.getElementById("lDateTime").value.slice(0, LIMITS.date),
         hours,
-        topic: document.getElementById("lTopic").value.trim() || "General driving practice",
+        topic: (document.getElementById("lTopic").value.trim() || "General driving practice").slice(0, LIMITS.topic),
         fee: Math.round(hours * st.rate * 100) / 100
       }});
       e.target.reset();
@@ -176,22 +228,31 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
       a.href = URL.createObjectURL(blob);
       a.download = "clutch-instructor-backup.json";
       a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }}
+
+    function importClutchText(text) {{
+      let parsed;
+      try {{ parsed = JSON.parse(text); }} catch (err) {{ parsed = null; }}
+      const clean = validateState(parsed);
+      if (!clean) {{
+        setStatus("Import failed: this file is not a Clutch backup. Export a backup from Clutch and try again.");
+        return false;
+      }}
+      state = clean;
+      save();
+      setStatus("Done: imported " + clean.students.length + " learners and " + clean.lessons.length + " lessons.");
+      return true;
     }}
 
     function importClutchJSON(e) {{
       const file = e.target.files[0];
       if (!file) return;
+      if (file.size > 2000000) {{ setStatus("Import failed: the file is larger than 2 MB."); return; }}
       const reader = new FileReader();
-      reader.onload = () => {{
-        try {{
-          const parsed = JSON.parse(reader.result);
-          if (Array.isArray(parsed.students) && Array.isArray(parsed.lessons)) {{
-            state = parsed;
-            save();
-          }}
-        }} catch (err) {{ alert("Invalid backup JSON file."); }}
-      }};
+      reader.onload = () => importClutchText(String(reader.result));
       reader.readAsText(file);
+      e.target.value = "";
     }}
 
     function resetDemoData() {{
@@ -201,7 +262,7 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
 
     function render() {{
       const sel = document.getElementById("lStudent");
-      sel.innerHTML = state.students.map(s => `<option value="${{s.id}}">${{s.name}} ($${{s.rate}}/hr)</option>`).join("");
+      sel.replaceChildren(...state.students.map(s => el("option", {{ value: s.id }}, s.name + " ($" + s.rate + "/hr)")));
 
       const totalReady = state.students.length
         ? Math.round(state.students.reduce((acc, s) => acc + (s.skills.filter(Boolean).length / SKILLS.length) * 100, 0) / state.students.length)
@@ -214,39 +275,63 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
       document.getElementById("kpiRev").textContent = "$" + totalRev.toLocaleString();
 
       const list = document.getElementById("studentList");
-      list.innerHTML = state.students.map(s => {{
-        const pct = Math.round((s.skills.filter(Boolean).length / SKILLS.length) * 100);
-        const badges = SKILLS.map((label, i) => `
-          <button type="button" class="btn btn-sm ${{s.skills[i] ? 'green' : 'secondary'}}" onclick="toggleSkill('${{s.id}}', ${{i}})">
-            ${{s.skills[i] ? '✓ ' : ''}}${{label}}
-          </button>
-        `).join(" ");
-        return `
-          <div style="border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px;background:var(--surface-2)">
-            <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center">
-              <div><strong>${{s.name}}</strong> <span class="muted">(${{s.phone || 'No phone'}} • $${{s.rate}}/hr • Test: ${{s.testDate}})</span></div>
-              <div><span class="badge green">${{pct}}% Ready</span> <button class="btn danger btn-sm no-print" onclick="removeStudent('${{s.id}}')">Remove</button></div>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">${{badges}}</div>
-          </div>
-        `;
-      }}).join("") || '<p class="muted">No learners yet. Add your first learner above.</p>';
+      if (!state.students.length) {{
+        list.replaceChildren(el("p", {{ class: "muted" }}, "No learners yet. Add your first learner above."));
+      }} else {{
+        list.replaceChildren(...state.students.map(s => {{
+          const pct = Math.round((s.skills.filter(Boolean).length / SKILLS.length) * 100);
+          const box = el("div", {{ class: "learner", style: "border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px;background:var(--surface-2)" }});
+          const top = el("div", {{ style: "display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center" }});
+          const who = el("div");
+          who.append(el("strong", null, s.name), " ",
+            el("span", {{ class: "muted" }}, "(" + (s.phone || "No phone") + " • $" + s.rate + "/hr • Test: " + s.testDate + ")"));
+          const right = el("div");
+          const rm = el("button", {{ type: "button", class: "btn danger btn-sm no-print" }}, "Remove");
+          rm.addEventListener("click", () => removeStudent(s.id));
+          right.append(el("span", {{ class: "badge green" }}, pct + "% Ready"), " ", rm);
+          top.append(who, right);
+          const skills = el("div", {{ style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:10px" }});
+          SKILLS.forEach((label, i) => {{
+            const b = el("button", {{ type: "button", class: "btn btn-sm " + (s.skills[i] ? "green" : "secondary"), "aria-pressed": String(s.skills[i]) }},
+              (s.skills[i] ? "✓ " : "") + label);
+            b.addEventListener("click", () => toggleSkill(s.id, i));
+            skills.append(b);
+          }});
+          box.append(top, skills);
+          return box;
+        }}));
+      }}
 
       const tbody = document.getElementById("lessonTable");
       const sorted = [...state.lessons].sort((a, b) => (a.dt || "").localeCompare(b.dt || ""));
-      tbody.innerHTML = sorted.map(l => {{
-        const st = state.students.find(x => x.id === l.studentId);
-        return `<tr>
-          <td>${{(l.dt || "").replace("T", " ")}}</td>
-          <td>${{st ? st.name : "Unknown"}}</td>
-          <td>${{l.hours}}h</td>
-          <td>${{l.topic}}</td>
-          <td>$${{Number(l.fee).toLocaleString()}}</td>
-          <td class="no-print"><button class="btn danger btn-sm" onclick="removeLesson('${{l.id}}')">Delete</button></td>
-        </tr>`;
-      }}).join("") || '<tr><td colspan="6" class="muted">No lessons scheduled yet.</td></tr>';
+      if (!sorted.length) {{
+        const tr = el("tr");
+        tr.append(el("td", {{ colspan: "6", class: "muted" }}, "No lessons scheduled yet."));
+        tbody.replaceChildren(tr);
+      }} else {{
+        tbody.replaceChildren(...sorted.map(l => {{
+          const st = state.students.find(x => x.id === l.studentId);
+          const tr = el("tr");
+          const del = el("button", {{ type: "button", class: "btn danger btn-sm" }}, "Delete");
+          del.addEventListener("click", () => removeLesson(l.id));
+          const act = el("td", {{ class: "no-print" }});
+          act.append(del);
+          tr.append(el("td", null, (l.dt || "").replace("T", " ")), el("td", null, st ? st.name : "Unknown"),
+            el("td", null, l.hours + "h"), el("td", null, l.topic), el("td", null, "$" + Number(l.fee).toLocaleString()), act);
+          return tr;
+        }}));
+      }}
     }}
+
+    document.getElementById("studentForm").addEventListener("submit", addStudent);
+    document.getElementById("lessonForm").addEventListener("submit", bookLesson);
+    document.getElementById("clutchExport").addEventListener("click", exportClutchJSON);
+    document.getElementById("clutchImport").addEventListener("click", () => document.getElementById("importFile").click());
+    document.getElementById("importFile").addEventListener("change", importClutchJSON);
+    document.getElementById("clutchPrint").addEventListener("click", () => window.print());
+    document.getElementById("clutchDemo").addEventListener("click", resetDemoData);
     render();
+    }})();
     </script>
     """
     ld = {

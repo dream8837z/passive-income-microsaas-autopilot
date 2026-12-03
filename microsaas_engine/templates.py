@@ -239,43 +239,47 @@ def render_ad_slot(cfg: SiteConfig, slot_name: str = "content") -> str:
     )
 
 
-def render_monetization_cta(cfg: SiteConfig, rel_path: str, prefix: str) -> str:
-    """Category-matched high-intent Affiliate & Gumroad Digital Product CTA box."""
-    if rel_path.startswith("hysa/"):
-        aff_url = cfg.affiliate_hysa_url or f"{prefix}apps/passive-income-planner.html"
-        aff_title = "Compare Top 4.20%–5.00% APY FDIC-Insured High-Yield Accounts"
-        aff_btn = "Check Latest High-Yield Savings Rates →"
-    elif rel_path.startswith("dividend/"):
-        aff_url = cfg.affiliate_broker_url or f"{prefix}apps/passive-income-planner.html"
-        aff_title = "Automate Fractional Dividend ETF & DRIP Investing ($1 Minimum)"
-        aff_btn = "Open Dividend DRIP Portfolio Planner →"
-    elif rel_path.startswith("pod/") or "pod-studio" in rel_path:
-        aff_url = cfg.affiliate_pod_url or f"{prefix}apps/public-domain-pod-studio.html"
-        aff_title = "Launch Your Zero-Inventory Print-on-Demand Store (Gelato / Etsy)"
-        aff_btn = "Open Public Domain SVG & Margin Studio →"
-    else:
-        aff_url = cfg.affiliate_property_url or f"{prefix}apps/commercial-nnn-analyzer.html"
-        aff_title = "Model Commercial NNN Leases vs Leveraged Rentals Before You Buy"
-        aff_btn = "Run Full NNN Cash-Flow Stress Test →"
+EN_AFFILIATE_DISCLOSURE = (
+    "Disclosure: some links are affiliate links. If you buy through them, "
+    "we may earn a commission at no extra cost to you."
+)
 
-    gumroad_url = cfg.gumroad_product_url or f"{prefix}apps/commercial-nnn-analyzer.html"
+
+def _affiliate_for(cfg: SiteConfig, rel_path: str) -> tuple[str, str, str, str]:
+    """(category, url, title, button label) for the page family. url is "" when no US partner is set."""
+    if rel_path.startswith("hysa/"):
+        return ("hysa", cfg.affiliate_hysa_url, "Compare high-yield savings accounts",
+                "See savings account offers from our partner")
+    if rel_path.startswith("dividend/"):
+        return ("dividend", cfg.affiliate_broker_url, "Open a brokerage account for dividend ETFs",
+                "See brokerage offers from our partner")
+    if rel_path.startswith("pod/") or "pod-studio" in rel_path:
+        return ("pod", cfg.affiliate_pod_url, "Set up a print-on-demand store",
+                "See print-on-demand offers from our partner")
+    return ("property", cfg.affiliate_property_url, "Research rental and commercial property listings",
+            "See property research offers from our partner")
+
+
+def render_monetization_cta(cfg: SiteConfig, rel_path: str, prefix: str) -> str:
+    """R-12: US affiliate box only when `AFFILIATE_US_*` is set (disclosure above the link, one link
+    per placement, never Coupang), plus the free CSV template download that actually exists."""
+    category, aff_url, aff_title, aff_btn = _affiliate_for(cfg, rel_path)
+    aff_box = ""
+    if aff_url:
+        aff_box = f"""
+        <div class="aff-box" data-aff-category="{category}">
+          <p class="aff-title">{html.escape(aff_title)}</p>
+          <p class="muted aff-disclosure" style="font-size:0.8125rem">{html.escape(EN_AFFILIATE_DISCLOSURE)}</p>
+          <a class="btn secondary btn-sm" href="{html.escape(aff_url)}" target="_blank" rel="nofollow sponsored noopener">{html.escape(aff_btn)}</a>
+        </div>"""
+    pack_url = cfg.template_pack_url
     return f"""
-    <section class="card no-print" style="border-color:rgba(56,189,248,0.45);background:linear-gradient(135deg,rgba(56,189,248,0.10),rgba(34,197,94,0.08))">
-      <div class="grid-2">
-        <div>
-          <span class="badge">쿠팡 파트너스 추천 특가 (ID: {html.escape(cfg.coupang_partner_id)})</span>
-          <h3>{html.escape(aff_title)} · 오늘의 쿠팡 로켓배송 골드박스 특가</h3>
-          <p class="muted" style="font-size:0.88rem">재테크·홈오피스·크리에이터 장비 및 매일 업데이트되는 쿠팡 골드박스 일일특가·로켓배송 할인을 확인하세요.</p>
-          <a class="btn btn-sm" href="{html.escape(aff_url)}" target="_blank" rel="nofollow sponsored noopener">쿠팡 로켓배송·골드박스 특가 바로가기 →</a>
-          <p class="muted" style="font-size:0.75rem;margin-top:8px">※ 이 포스팅은 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.</p>
+    <section class="card no-print monetization">{aff_box}
+        <div class="template-pack">
+          <p class="aff-title">Free CSV templates (.zip, 6 KB)</p>
+          <p class="muted" style="font-size:0.875rem">Three CSV tables: 40 property prices comparing triple-net (NNN) lease and rental cash flow, 10 weekly income targets with the capital each needs, and 12 public-domain works with usage notes. Includes a short sheet of spreadsheet formulas. Figures use example assumptions, not live rates.</p>
+          <a class="btn secondary btn-sm" href="{html.escape(pack_url)}" rel="noopener">Download the CSV templates</a>
         </div>
-        <div>
-          <span class="badge green">Pro Digital Download Pack</span>
-          <h3>2027 Passive Income, DRIP &amp; Commercial NNN Pro Spreadsheet Pack</h3>
-          <p class="muted" style="font-size:0.88rem">Get all 40 pre-built Commercial NNN vs Residential cash-flow models, HYSA/Dividend goal matrices ($50/wk–$1,000/day), Google Sheets formulas, and 12 Public Domain POD blueprints.</p>
-          <a class="btn green btn-sm" href="{html.escape(gumroad_url)}" target="_blank" rel="noopener">Download Pro Spreadsheet &amp; Notion Pack (.ZIP) →</a>
-        </div>
-      </div>
     </section>
     """
 

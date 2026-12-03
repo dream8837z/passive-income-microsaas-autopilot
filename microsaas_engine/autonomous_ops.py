@@ -18,14 +18,12 @@ from .templates import render_ad_slot, render_page
 
 KST = timezone(timedelta(hours=9))
 
-EXPANDED_GOOGLE_SCOPES = (
-    "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/youtube.force-ssl",
-    "https://www.googleapis.com/auth/blogger",
-    "https://www.googleapis.com/auth/gmail.send",
-    "https://www.googleapis.com/auth/webmasters",
-    "https://www.googleapis.com/auth/indexing",
-)
+# M-06 scope reduction: this repository only ever publishes to Blogger. YouTube, Gmail, Search Console
+# and Indexing scopes are not requested here (YouTube belongs to ytshorts/hub, plan section 7.4).
+BLOGGER_SCOPE = "https://www.googleapis.com/auth/blogger"
+EXPANDED_GOOGLE_SCOPES = (BLOGGER_SCOPE,)
+BLOGGER_MIN_CHARS = 600
+BLOGGER_LABEL_PREFIX = "ref-wealthstack-"
 
 
 def request_with_retry(
@@ -100,7 +98,7 @@ def verify_google_oauth_auto_login(
 
 
 def build_expanded_gmail_oauth_url(client_id: str, redirect_uri: str = "http://localhost:8080/") -> str:
-    """Build 1-click Google OAuth2 consent URL for expanding Gmail/Blogger/Indexing scopes."""
+    """Google OAuth2 consent URL limited to the Blogger scope (name kept for compatibility)."""
     params = urllib.parse.urlencode(
         {
             "client_id": client_id,
@@ -114,24 +112,97 @@ def build_expanded_gmail_oauth_url(client_id: str, redirect_uri: str = "http://l
     return f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
 
 
-def publish_to_google_blogger_if_enabled(access_token: str, blog_id: str, title: str, html_body: str) -> dict[str, Any]:
-    """Auto-publish daily brief to Google Blogger when blogger scope & BLOGGER_BLOG_ID are present."""
-    if not (access_token and blog_id):
-        return {"published": False, "reason": "blogger_not_configured"}
-    url = f"https://www.googleapis.com/blogger/v3/blogs/{blog_id}/posts/"
-    payload = json.dumps({"kind": "blogger#post", "title": title, "content": html_body}).encode("utf-8")
+def _visible_text(html_body: str) -> str:
+    import re
+
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html_body)).strip()
+
+
+def _blogger_http(method: str, url: str, access_token: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url,
-        data=payload,
-        method="POST",
+        data=data,
+        method=method,
         headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
     )
+    status, raw = request_with_retry(req, retries=2)
+    return status, json.loads(raw.decode("utf-8") or "{}")
+
+
+def publish_to_google_blogger_if_enabled(
+    access_token: str,
+    blog_id: str,
+    title: str,
+    html_body: str,
+    date_kst: str | None = None,
+    ledger_dir: Path | None = None,
+    http: Any = None,
+) -> dict[str, Any]:
+    """Publish at most one Blogger post per KST day (M-06).
+
+    Gates, in order: `ENABLE_BLOGGER_PUBLISH=true`, credentials, visible text >= 600 chars,
+    local ledger `<ledger_dir>/blogger_published/<date>.json`, then a live lookup of today's posts for
+    the `ref-wealthstack-YYYYMMDD` label. A failed lookup means no publish (fail-closed).
+    """
+    if os.environ.get("ENABLE_BLOGGER_PUBLISH", "false").strip().lower() != "true":
+        return {"published": False, "reason": "disabled"}
+    if not (access_token and blog_id):
+        return {"published": False, "reason": "blogger_not_configured"}
+    if len(_visible_text(html_body)) < BLOGGER_MIN_CHARS:
+        return {"published": False, "reason": "too_short"}
+    day = date_kst or datetime.now(KST).strftime("%Y-%m-%d")
+    label = BLOGGER_LABEL_PREFIX + day.replace("-", "")
+    ledger_file = (ledger_dir / "blogger_published" / f"{day}.json") if ledger_dir else None
+    if ledger_file is not None and ledger_file.exists():
+        return {"published": False, "reason": "already_published_today"}
+    call = http or (lambda m, u, b=None: _blogger_http(m, u, access_token, b))
+    base = f"https://www.googleapis.com/blogger/v3/blogs/{urllib.parse.quote(blog_id, safe='')}/posts"
+    query = urllib.parse.urlencode(
+        {"startDate": f"{day}T00:00:00+09:00", "fetchBodies": "false", "maxResults": "50", "status": "live"}
+    )
     try:
-        status, raw = request_with_retry(req, retries=2)
-        res = json.loads(raw.decode("utf-8"))
-        return {"published": status in (200, 201), "url": res.get("url", "")}
-    except Exception as e:
-        return {"published": False, "reason": str(e)}
+        status, listing = call("GET", f"{base}?{query}")
+        if status != 200 or not isinstance(listing, dict):
+            return {"published": False, "reason": "lookup_failed"}
+        items = listing.get("items") or []
+        if not isinstance(items, list):
+            return {"published": False, "reason": "lookup_failed"}
+        if any(label in (it.get("labels") or []) for it in items if isinstance(it, dict)):
+            return {"published": False, "reason": "already_published_today"}
+    except Exception as e:  # noqa: BLE001 - only the class name is reported
+        return {"published": False, "reason": f"lookup_failed:{e.__class__.__name__}"}
+    try:
+        status, res = call("POST", f"{base}/", {"kind": "blogger#post", "title": title, "content": html_body, "labels": [label]})
+    except urllib.error.HTTPError as e:
+        return {"published": False, "reason": f"http_{e.code}"}
+    except Exception as e:  # noqa: BLE001
+        return {"published": False, "reason": e.__class__.__name__}
+    ok = status in (200, 201)
+    if ok and ledger_file is not None:
+        ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        ledger_file.write_text(json.dumps({"date": day, "label": label, "url": res.get("url", "")}), encoding="utf-8")
+    return {"published": ok, "url": res.get("url", "") if ok else "", "reason": "" if ok else f"http_{status}"}
+
+
+def build_blogger_brief_html(cfg: SiteConfig, market: dict[str, Any], brief_rel: str) -> str:
+    """Daily FX note for Blogger. Built only from the live ECB feed; benchmarks are labeled as assumptions."""
+    fx = market["fx_rates"]
+    bm = market["benchmarks"]
+    link = f"{cfg.site_url}/{brief_rel}"
+    return (
+        f"<p>Reference exchange rates published by the European Central Bank for {html.escape(market['fx_date'])}: "
+        f"1 US dollar = {fx.get('KRW', 0):,.1f} Korean won, {fx.get('EUR', 0):.4f} euro and {fx.get('GBP', 0):.4f} pound sterling "
+        f"(source: Frankfurter open API, which republishes ECB reference rates once per business day).</p>"
+        f"<p>Why this matters for savers: if you hold US dollar savings and spend in won, euro or pounds, the conversion rate changes "
+        f"what your interest is worth at home. A {bm['us_top_hysa_apy']:.2f}% APY on a $10,000 balance pays about "
+        f"${10_000 * bm['us_top_hysa_apy'] / 100:,.0f} a year before tax; at today's rate that is about "
+        f"{10_000 * bm['us_top_hysa_apy'] / 100 * fx.get('KRW', 0):,.0f} won. The APY here is an example assumption, "
+        f"not a quote from any bank, so check the current rate with your bank before you decide.</p>"
+        f"<p>The calculators on WealthStack let you change the balance, rate and currency yourself and show the result after tax "
+        f"assumptions you choose. Open today's brief and the savings calculators here: <a href=\"{html.escape(link)}\">{html.escape(link)}</a>.</p>"
+        f"<p>This note is for education only and is not financial advice.</p>"
+    )
 
 
 def evolve_daily_market_brief(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
