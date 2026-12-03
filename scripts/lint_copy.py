@@ -8,6 +8,7 @@ Video metadata (titles, descriptions, pinned comments) can import `lint_text()` 
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import fnmatch
 import re
 import sys
@@ -198,7 +199,7 @@ def lint_html(path: str, html: str, cards: bool = False, guides: bool = False) -
                 emoji_body += 1
                 if emoji_body > 1:
                     out.append((line, "F1", "emoji >1 in body"))
-        if "shortform-agency" in path.replace("\\", "/") and SLA.search(data):
+        if re.search(r"(^|/)shortform-agency/", path.replace("\\", "/")) and SLA.search(data):
             if not any("data-sla-ref" in n.attrs for n in chain):
                 out.append((line, "F2", SLA.search(data).group(0)))
 
@@ -308,8 +309,26 @@ def load_allow(path: Path) -> list[tuple[str, str]]:
     return rules
 
 
-def allowed(path: str, rule: str, allow: list[tuple[str, str]], html: str) -> bool:
+def title_hits(html: str) -> set[tuple[str, str]]:
+    """Plan 4.1: <title> and og/twitter:title stay lint targets even on allow-listed pages."""
+    titles = [html_lib.unescape(re.sub(r"<[^>]+>", "", t)).strip()
+              for t in re.findall(r"<title\b[^>]*>(.*?)</title>", html, re.S | re.I)]
+    titles += [html_lib.unescape(m) for m in
+               re.findall(r'<meta[^>]+(?:property|name)="(?:og|twitter):title"[^>]+content="([^"]*)"', html, re.I)]
+    out: set[tuple[str, str]] = set()
+    for t in titles:
+        out.update(lint_text(t) + lint_title(t, None, "title"))
+    return out
+
+
+def allowed(path: str, rule: str, allow: list[tuple[str, str]], html: str, word: str = "",
+            titles: set[tuple[str, str]] | None = None) -> bool:
     rel = path.replace("\\", "/")
+    for glob, r in allow:  # owner-frozen files (plan 0, 3a) must stay identical to origin/main, titles included
+        if r == "FROZEN" and (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(rel, "*/" + glob)):
+            return True
+    if titles is not None and (rule, word) in titles:
+        return False  # a title hit is never allow-listed (plan 4.1)
     for glob, r in allow:
         if (r == "*" or r == rule) and (fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(rel, "*/" + glob)):
             if "kaira-admath-autopilot" in glob and not re.search(r'<meta[^>]+name="robots"[^>]+noindex', html):
@@ -345,8 +364,9 @@ def main(argv: list[str] | None = None) -> int:
             hits = lint_html(rel, text, cards=a.cards, guides=a.guides)
         else:
             hits = [(i, r, w) for i, line in enumerate(text.splitlines(), 1) for r, w in lint_text(line)]
+        titles = title_hits(text) if f.suffix.lower() in (".html", ".htm") else set()
         for line, rule, word in hits:
-            if allowed(rel, rule, allow, text):
+            if allowed(rel, rule, allow, text, word, titles):
                 continue
             found += 1
             print(f"{rel}:{line}:{rule}:{word}")

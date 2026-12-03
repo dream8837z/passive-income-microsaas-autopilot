@@ -101,3 +101,5 @@ a{color:var(--accent)} img,svg{max-width:100%}
 .ygg-footer p{margin:0;line-height:20px;color:var(--text-2);font-size:var(--fs-xs)}
 .ygg-footer .brand-line{color:var(--brand)}
 @media (min-width:768px){.ygg-footer ul{grid-template-columns:repeat(4,1fr)}}
+/* V10: the nav fade mask above must not hide links in forced-colors mode (tokens.css rule loses to the later .ygg-nav rule) */
+@media (forced-colors:active){.ygg-nav,.ygg-nav.is-end,.ygg-subnav{-webkit-mask-image:none;mask-image:none}}

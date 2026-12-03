@@ -5,7 +5,10 @@ import hashlib
 import html as html_lib
 import json
 import os
+import re
 import shutil
+import urllib.request
+import xml.etree.ElementTree as ET  # noqa: S405 - parses our own sitemap
 from datetime import datetime, timezone
 import sys
 from pathlib import Path
@@ -38,6 +41,35 @@ def _write_file(base: Path, rel: str, content: str) -> None:
     target = base / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
+
+
+def live_sitemap_lastmods(cfg: SiteConfig) -> dict[str, str]:
+    """R-16 cache miss: previous lastmod per page from the live sitemap.xml.
+
+    ``LIVE_SITEMAP_FILE`` (a local fixture) wins; DRY_RUN never touches the network and returns {} without it.
+    Any fetch or parse error returns {} (those pages fall back to today)."""
+    src = os.environ.get("LIVE_SITEMAP_FILE", "").strip()
+    try:
+        if src:
+            text = Path(src).read_text(encoding="utf-8")
+        elif cfg.dry_run:
+            return {}
+        else:
+            with urllib.request.urlopen(cfg.site_url.rstrip("/") + "/sitemap.xml", timeout=10) as resp:  # noqa: S310
+                text = resp.read().decode("utf-8", "replace")
+        root = ET.fromstring(text)
+    except (OSError, ValueError, ET.ParseError):
+        return {}
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    prefix = cfg.site_url.rstrip("/") + "/"
+    out: dict[str, str] = {}
+    for url in root.iter(f"{ns}url"):
+        loc = (url.findtext(f"{ns}loc") or "").strip()
+        lm = (url.findtext(f"{ns}lastmod") or "").strip()[:10]
+        if loc.startswith(prefix) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", lm):
+            rel = loc[len(prefix):] or "index.html"
+            out[rel + "index.html" if rel.endswith("/") else rel] = lm
+    return out
 
 
 def hashes_path(cfg: SiteConfig) -> Path:
@@ -104,13 +136,18 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
             old = json.loads(hp.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = {}
+    cache_miss = not old
+    live = live_sitemap_lastmods(cfg) if cache_miss else {}
     new: dict[str, dict[str, str]] = {}
     changed: list[str] = []
     for rel, doc in sorted(pages.items()):
         h = hashlib.sha256(doc.encode("utf-8")).hexdigest()[:16]
         prev = old.get(rel)
-        lastmod = prev["lastmod"] if prev and prev.get("hash") == h else today.isoformat()
-        if (not prev or prev.get("hash") != h) and policy.decisions[rel].status == "index":
+        if cache_miss:
+            lastmod = live.get(rel, today.isoformat())  # R-16: no hash history, keep the live sitemap date
+        else:
+            lastmod = prev["lastmod"] if prev and prev.get("hash") == h else today.isoformat()
+        if not cache_miss and (not prev or prev.get("hash") != h) and policy.decisions[rel].status == "index":
             changed.append(canonical_url(cfg, rel))
         new[rel] = {"hash": h, "lastmod": lastmod}
         _write_file(cfg.dist_dir, rel, doc.replace(DATE_PLACEHOLDER, lastmod))
@@ -199,7 +236,9 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
         "blogger_publish": blogger_pub,
         "audit": audit,
         "index_policy": policy.counts(),
-        "changed_index_urls": len(changed),
+        "changed_index_urls": len(changed),  # 0 on a hash-cache miss (R-16: no IndexNow that run)
+        "hash_cache_miss": cache_miss,
+        "live_sitemap_lastmods": len(live),
     }
     if audit["status"] != "PASS":
         print(json.dumps(summary, indent=2, ensure_ascii=False))
