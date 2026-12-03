@@ -180,11 +180,11 @@ class TestRunFlow(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run(self, env, kakao, secrets_gh=None, sealer=None):
+    def _run(self, env, kakao, secrets_gh=None, sealer=None, read_routes=None):
         out: list[str] = []
         issue_gh = FakeGH({f"/repos/{kr.OWN_REPO}/issues": []})
         secrets_gh = secrets_gh or FakeGH({f"/repos/{kr.OWN_REPO}/actions/secrets/public-key": {"key": "k", "key_id": "1"}})
-        deps = kr.Deps(read_gh=FakeGH(healthy_routes()), issue_gh=issue_gh, post_form=kakao,
+        deps = kr.Deps(read_gh=FakeGH(read_routes if read_routes is not None else healthy_routes()), issue_gh=issue_gh, post_form=kakao,
                        gh_factory=lambda pat: secrets_gh, sealer=sealer or (lambda key, val: "sealed"),
                        ledger_dir=self.ledger, now=NOW)
         code = kr.run(env, deps, out=out.append)
@@ -241,6 +241,91 @@ class TestRunFlow(unittest.TestCase):
         self.assertIn("invalid_grant", text)
         self.assertEqual(list(self.ledger.glob("*.json")) if self.ledger.exists() else [], [])
         self.assertNoSecrets(text)
+
+    # ---- plan 7.1: same needs_reauth 3 runs in a row or >= 72h -> exit 1 (previous run annotations)
+    def _invalid_grant(self):
+        return urllib.error.HTTPError("https://kauth.kakao.com/oauth/token", 400, "bad", {},
+                                      io.BytesIO(b'{"error":"invalid_grant"}'))
+
+    def _self_history(self, runs, reason="invalid_grant"):
+        """runs: [(run_id, updated_iso, has_needs_reauth)] newest first; current run 777 is listed first."""
+        routes = healthy_routes()
+        wf = kr.SELF_WORKFLOW
+        own = kr.OWN_REPO
+        items = [run_obj(777, wf, "success", updated="2026-12-03T09:29:00Z")]
+        for rid, upd, has in runs:
+            items.append(run_obj(rid, wf, updated=upd))
+            routes[f"/repos/{own}/actions/runs/{rid}/jobs"] = {"jobs": [{"id": rid}]}
+            routes[f"/repos/{own}/check-runs/{rid}/annotations"] = (
+                [{"title": "needs_reauth", "message": f"Kakao token refresh failed (reason={reason})"}] if has else [])
+        routes[f"/repos/{own}/actions/workflows/{wf}/runs"] = {"workflow_runs": items}
+        return routes
+
+    def test_needs_reauth_third_in_a_row_exit1(self):
+        routes = self._self_history([(501, "2026-12-02T09:30:00Z", True), (500, "2026-12-01T09:30:00Z", True),
+                                     (499, "2026-11-30T09:40:00Z", False)])
+        code, text, issue_gh, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 1)
+        self.assertIn("::error title=needs_reauth_escalated::", text)
+        self.assertIn("status=escalated", text)
+        self.assertTrue(any(p[0].endswith("/issues") for p in issue_gh.posts))
+        self.assertNoSecrets(text)
+
+    def test_needs_reauth_second_in_a_row_stays_exit0(self):
+        routes = self._self_history([(501, "2026-12-02T09:30:00Z", True), (500, "2026-12-01T09:30:00Z", False)])
+        code, text, _, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("status=warning streak=1", text)
+
+    def test_needs_reauth_other_reason_does_not_count(self):
+        routes = self._self_history([(501, "2026-12-02T09:30:00Z", True), (500, "2026-12-01T09:30:00Z", True)],
+                                    reason="insufficient_scope")
+        code, text, _, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("streak=0", text)
+
+    def test_needs_reauth_72h_exit1(self):
+        # only one earlier occurrence, but it started 72h+ ago (runs in between missing)
+        routes = self._self_history([(501, "2026-11-30T09:00:00Z", True), (500, "2026-11-29T09:00:00Z", False)])
+        code, text, _, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 1)
+        self.assertIn("since=72.5h", text)
+
+    def test_needs_reauth_history_lookup_failure_exit0_unknown(self):
+        routes = healthy_routes()
+        routes[f"/repos/{kr.OWN_REPO}/actions/workflows/{kr.SELF_WORKFLOW}/runs"] = urllib.error.HTTPError(
+            "x", 502, "bad gateway", {}, io.BytesIO(b""))
+        code, text, _, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=needs_reauth_history::", text)
+        self.assertIn("status=unknown", text)
+        self.assertNotIn("needs_reauth_escalated", text)
+
+    def test_needs_reauth_annotation_failure_mid_history_is_unknown(self):
+        routes = self._self_history([(501, "2026-12-02T09:30:00Z", True)])
+        routes[f"/repos/{kr.OWN_REPO}/check-runs/501/annotations"] = urllib.error.HTTPError(
+            "x", 403, "forbidden", {}, io.BytesIO(b""))
+        code, text, _, _ = self._run(self.env, KakaoStub(refresh_error=self._invalid_grant()), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("status=unknown", text)
+
+    def test_monitored_workflow_needs_reauth_three_runs_exit1(self):
+        routes = healthy_routes()
+        repo, wf = kr.YT_REPO, "daily_shorts_autopilot.yml"
+        items = []
+        for rid, upd in [(61, "2026-12-03T01:00:00Z"), (60, "2026-12-02T01:00:00Z"), (59, "2026-12-01T01:00:00Z")]:
+            items.append(run_obj(rid, wf, updated=upd))
+            routes[f"/repos/{repo}/actions/runs/{rid}/jobs"] = {"jobs": [{"id": rid}]}
+            routes[f"/repos/{repo}/check-runs/{rid}/annotations"] = [{"title": "needs_reauth", "message": "reason=invalid_grant"}]
+        routes[f"/repos/{repo}/actions/workflows/{wf}/runs"] = {"workflow_runs": items}
+        code, text, _, _ = self._run(dict(self.env, DRY_RUN="true"), KakaoStub(), read_routes=routes)
+        self.assertEqual(code, 1)
+        self.assertIn(f"needs_reauth_escalated::{repo}:{wf}", text)
+        # two in a row only -> still a warning
+        routes[f"/repos/{repo}/check-runs/59/annotations"] = []
+        code, text, _, _ = self._run(dict(self.env, DRY_RUN="true"), KakaoStub(), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("status=warning streak=2", text)
 
     def test_same_day_second_run_sends_nothing(self):
         kakao = KakaoStub(new_refresh="")

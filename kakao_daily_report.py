@@ -55,6 +55,11 @@ SECRET_NAME = "KAKAO_REFRESH_TOKEN"
 YT_REPO = "dream8837z/youtube-shorts-autopilot"
 YT_HISTORY = "output/history/daily_uploads.json"
 YT_STALE_HOURS = 24.0
+SELF_WORKFLOW = "daily-kakao-report.yml"
+# plan 7.1: the same needs_reauth 3 runs in a row, or for 72h or more -> exit 1
+REAUTH_STREAK_RUNS = 3
+REAUTH_ESCALATE_HOURS = 72.0
+REAUTH_LOOKBACK_RUNS = 20
 DEADMAN_SLACK_HOURS = 6.0
 
 # (short label, repo, [(workflow file, expected period in hours)])
@@ -129,6 +134,50 @@ def collect_workflow(gh: Any, repo: str, wf: str, period_h: float, now: datetime
         entry["needs_reauth"] = sum(t.startswith("needs_reauth") for t in titles)
         entry["safe_push_dropped"] = sum(t.startswith("safe_push_dropped") for t in titles)
     return entry
+
+
+def reauth_history(gh: Any, repo: str, wf: str, exclude_run_id: str, now: datetime,
+                   reason: str = "") -> dict:
+    """Walk previous completed runs of `wf` (newest first, current run excluded) while each carries a
+    `needs_reauth` annotation (with `reason=<reason>` in the message when a reason is given).
+
+    Returns {"status": "ok"|"unknown", "streak": n, "since_hours": h|None}. Any lookup failure
+    (runs list or annotations) -> status "unknown" so the caller never escalates on missing data.
+    """
+    res: dict[str, Any] = {"status": "ok", "streak": 0, "since_hours": None}
+    try:
+        runs = (gh.get(f"/repos/{repo}/actions/workflows/{wf}/runs?status=completed"
+                       f"&per_page={REAUTH_LOOKBACK_RUNS}") or {}).get("workflow_runs")
+        if not isinstance(runs, list):
+            raise ValueError("schema")
+    except Exception:
+        res["status"] = "unknown"
+        return res
+    oldest: Optional[datetime] = None
+    for prev in runs:
+        if str(prev.get("id")) == str(exclude_run_id or ""):
+            continue
+        anns = run_annotations(gh, repo, prev)
+        if anns is None:
+            res["status"] = "unknown"
+            break
+        same = any(str(a.get("title") or "").startswith("needs_reauth")
+                   and (not reason or f"reason={reason}" in str(a.get("message") or "")) for a in anns)
+        if not same:
+            break
+        res["streak"] += 1
+        ts = _parse_ts(prev.get("created_at") or prev.get("updated_at"))
+        if ts is not None:
+            oldest = ts
+    if oldest is not None:
+        res["since_hours"] = round((now - oldest).total_seconds() / 3600, 1)
+    return res
+
+
+def reauth_escalates(hist: dict, needed_runs: int) -> bool:
+    if hist["streak"] >= needed_runs:
+        return True
+    return hist["since_hours"] is not None and hist["since_hours"] >= REAUTH_ESCALATE_HOURS
 
 
 def open_alert_issues(gh: Any, repo: str) -> Optional[int]:
@@ -408,6 +457,7 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
     rotation = "not_needed"
     issue_notes: list[str] = []
     tokens = load_kakao_credentials(env)
+    self_reauth = ""  # reason of this run's own Kakao needs_reauth, if any
     if dry_run:
         kakao["reason"] = "dry_run"
     elif already_sent_today(day, deps.ledger_dir):
@@ -415,6 +465,7 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
     elif tokens is None:
         kakao["reason"] = "kakao_unconfigured"
         out("::warning title=needs_reauth::Kakao credentials missing (reason=unconfigured)")
+        self_reauth = "unconfigured"
         issue_notes.append("Kakao 자격증명 없음")
     else:
         try:
@@ -422,6 +473,7 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
         except KakaoAuthError as exc:
             kakao["reason"] = f"needs_reauth:{exc}"
             out(f"::warning title=needs_reauth::Kakao token refresh failed (reason={exc})")
+            self_reauth = str(exc)
             issue_notes.append(f"Kakao 재인증 필요 ({exc})")
         else:
             if tokens.new_refresh_token:
@@ -450,17 +502,50 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
                 out(f"::warning title=kakao_send::Kakao send failed (reason={res['reason']})")
                 issue_notes.append(f"Kakao 발송 실패 ({res['reason']})")
 
+    # plan 7.1 escalation: same needs_reauth 3 runs in a row or >= 72h -> exit 1; lookup failure -> unknown.
+    reauth: list[dict] = []
+    if self_reauth:
+        # this run is the newest occurrence, so 2 previous in a row make 3
+        h = reauth_history(deps.read_gh, repo, SELF_WORKFLOW, run_id, now, self_reauth)
+        h.update(target=f"{repo}:{SELF_WORKFLOW}", reason=self_reauth,
+                 escalate=h["status"] == "ok" and reauth_escalates(h, REAUTH_STREAK_RUNS - 1))
+        reauth.append(h)
+    for r in report["repos"]:
+        for e in r["workflows"]:
+            if not e["needs_reauth"] or (self_reauth and r["repo"] == repo and e["workflow"] == SELF_WORKFLOW):
+                continue
+            # the latest completed run (already counted) is part of the streak
+            h = reauth_history(deps.read_gh, r["repo"], e["workflow"], run_id, now)
+            h.update(target=f"{r['repo']}:{e['workflow']}", reason="",
+                     escalate=h["status"] == "ok" and reauth_escalates(h, REAUTH_STREAK_RUNS))
+            reauth.append(h)
+    for h in reauth:
+        if h["status"] == "unknown":
+            out(f"::warning title=needs_reauth_history::{h['target']}: previous runs unreadable, "
+                f"escalation status=unknown")
+        elif h["escalate"]:
+            out(f"::error title=needs_reauth_escalated::{h['target']}: needs_reauth repeated "
+                f"(runs={h['streak'] + (1 if h['reason'] else 0)}, since={h['since_hours']}h)")
+            issue_notes.append(f"needs_reauth 반복 ({h['target']}): 3회 연속 또는 72시간 이상, 재인증 필요")
+            exit_code = 1
+
     for p in probs:
         out(f"::warning title=autopilot-alert::{p}")
     text = render_summary(report, probs)
     text += f"\n- Kakao: {'sent' if kakao['sent'] else kakao['reason']}\n- token rotation: {rotation}\n"
+    for h in reauth:
+        state = "unknown" if h["status"] == "unknown" else ("escalated" if h["escalate"] else "warning")
+        text += f"- needs_reauth escalation {h['target']}: status={state} streak={h['streak']} since_h={h['since_hours']}\n"
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(text)
     issue = "none"
     if (probs or issue_notes) and not dry_run:
         issue = upsert_alert_issue(deps.issue_gh, repo, text + "".join(f"\n- {n}" for n in issue_notes))
-    out(json.dumps({"problems": len(probs), "kakao": kakao, "rotation": rotation, "issue": issue}, ensure_ascii=False))
+    reauth_out = [{"target": h["target"], "status": "unknown" if h["status"] == "unknown" else
+                   ("escalated" if h["escalate"] else "warning"), "streak": h["streak"]} for h in reauth]
+    out(json.dumps({"problems": len(probs), "kakao": kakao, "rotation": rotation, "issue": issue,
+                    "needs_reauth_escalation": reauth_out}, ensure_ascii=False))
     return exit_code
 
 
