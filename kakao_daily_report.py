@@ -1,265 +1,476 @@
 #!/usr/bin/env python3
-"""Autonomous Self-Diagnostic, Self-Healing, Gmail OAuth2 Check & KakaoTalk 18:00 KST Reporter."""
+"""Single Kakao sender for all six repositories (plan 7.3, M-01 / M-02 / M-03).
+
+Only this workflow owns `KAKAO_*` secrets. hub and ytshorts write step summaries, annotations and
+`autopilot-alert` issues; this report reads them and sends one Kakao message per KST day.
+
+Per monitored workflow it reads (GitHub REST):
+  * workflow state (`active`, `disabled_inactivity`, `disabled_manually`)
+  * the last *completed* run, excluding the current run; `cancelled` counts as unknown, never ok
+  * check-run annotations titled `needs_reauth` / `safe_push_dropped`
+  * dead-man: hours since that run vs. the expected schedule period
+plus open `autopilot-alert` issues per repository and the last real YouTube upload (ytshorts history).
+
+M-02 token rotation happens in the same step: when Kakao returns a new refresh token it is written
+back to the `KAKAO_REFRESH_TOKEN` repository secret with `GH_SECRETS_PAT` (sealed box, PyNaCl). The new
+token stays in memory only. Failures print status codes only, never token or PAT values.
+
+M-03: failed build/deploy runs are re-run once per run_id (`rerun-failed-jobs`), cancelled runs never.
+
+Env: KAKAO_REST_API_KEY, KAKAO_CLIENT_SECRET, KAKAO_REFRESH_TOKEN, GH_SECRETS_PAT, GH_READ_TOKEN
+(cross-repo read + rerun), GITHUB_TOKEN (own issues), GITHUB_REPOSITORY, GITHUB_RUN_ID,
+GITHUB_STEP_SUMMARY, DRY_RUN.
+"""
 from __future__ import annotations
 
+import base64
 import json
 import os
-import time
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Optional
+
+ROOT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT_DIR))
+
+from microsaas_engine.gh_ops import (  # noqa: E402
+    GitHubClient,
+    error_code,
+    latest_completed_run,
+    rerun_failed_once,
+)
 
 KST = timezone(timedelta(hours=9))
-ROOT_DIR = Path(__file__).resolve().parent
-TOKEN_FILE = ROOT_DIR / ".kakao_tokens.json"
-GOOGLE_FILE = ROOT_DIR / ".google_oauth.json"
-LOG_FILE = ROOT_DIR / "kakao_daily.log"
+TOKEN_FILE = ROOT_DIR / ".kakao_tokens.json"  # local (non-CI) use only
+LEDGER_DIR = ROOT_DIR / "kakao_sent"
+OWN_REPO = "dream8837z/passive-income-microsaas-autopilot"
+ALERT_LABEL = "autopilot-alert"
+ALERT_TITLE = "autopilot-alert: kakao ops report"
+SECRET_NAME = "KAKAO_REFRESH_TOKEN"
+YT_REPO = "dream8837z/youtube-shorts-autopilot"
+YT_HISTORY = "output/history/daily_uploads.json"
+YT_STALE_HOURS = 24.0
+DEADMAN_SLACK_HOURS = 6.0
 
-REPOS = [
-    "dream8837z/pseo-revenue-autopilot",
-    "dream8837z/passive-income-microsaas-autopilot",
-    "dream8837z/devtool-ai-utility-autopilot",
+# (short label, repo, [(workflow file, expected period in hours)])
+MONITORED: list[tuple[str, str, list[tuple[str, float]]]] = [
+    ("hub", "dream8837z/dream8837z.github.io", [
+        ("daily_autopilot_cloud.yml", 8), ("daily_kakao_report_18kst.yml", 24),
+        ("mlops_fleet_evolution.yml", 6), ("weekly_expert_evolution.yml", 12),
+        ("vembit_btc_autopilot.yml", 1),
+    ]),
+    ("pseo", "dream8837z/pseo-revenue-autopilot", [("daily-pseo-deploy.yml", 6)]),
+    ("tool", "dream8837z/devtool-ai-utility-autopilot", [("daily-toolforge-deploy.yml", 6)]),
+    ("wealth", OWN_REPO, [("daily-microsaas-deploy.yml", 6), ("daily-kakao-report.yml", 24)]),
+    ("yt", YT_REPO, [("daily_kakao_report.yml", 24), ("daily_shorts_autopilot.yml", 24)]),
+    ("shop", "dream8837z/shopping_shorts_automation", [("autopilot.yml", 24)]),
 ]
 
-
-def rotate_log_if_needed() -> None:
-    if LOG_FILE.exists() and LOG_FILE.stat().st_size > 2_000_000:
-        lines = LOG_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-600:]
-        LOG_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+FAIL_STATES = {"failure", "timed_out", "startup_failure", "action_required", "stale", "disabled_inactivity"}
 
 
-def load_or_refresh_tokens() -> dict[str, Any]:
-    """Load Kakao tokens from env vars or local .kakao_tokens.json and auto-refresh."""
-    env_key = os.environ.get("KAKAO_REST_API_KEY", "").strip()
-    env_sec = os.environ.get("KAKAO_CLIENT_SECRET", "").strip()
-    env_ref = os.environ.get("KAKAO_REFRESH_TOKEN", "").strip()
-    if env_key and env_ref:
-        tokens: dict[str, Any] = {
-            "rest_api_key": env_key,
-            "client_secret": env_sec,
-            "refresh_token": env_ref,
-        }
+def _parse_ts(value: Any) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+# --------------------------------------------------------------------------- collection (M-01)
+def workflow_state(gh: Any, repo: str, wf: str) -> str:
+    try:
+        return str((gh.get(f"/repos/{repo}/actions/workflows/{wf}") or {}).get("state") or "unknown")
+    except Exception:
+        return "unknown"
+
+
+def run_annotations(gh: Any, repo: str, run: dict) -> Optional[list[dict]]:
+    out: list[dict] = []
+    try:
+        for job in (gh.get(f"/repos/{repo}/actions/runs/{run['id']}/jobs") or {}).get("jobs", []):
+            out += gh.get(f"/repos/{repo}/check-runs/{job['id']}/annotations") or []
+    except Exception:
+        return None
+    return out
+
+
+def collect_workflow(gh: Any, repo: str, wf: str, period_h: float, now: datetime, current_run_id: str) -> dict:
+    state = workflow_state(gh, repo, wf)
+    entry: dict[str, Any] = {"workflow": wf, "state": state, "status": "unknown", "hours": None,
+                             "url": "", "needs_reauth": 0, "safe_push_dropped": 0, "run": None}
+    if state == "disabled_manually":
+        entry["status"] = "paused"
+        return entry
+    if state == "disabled_inactivity":
+        entry["status"] = "disabled_inactivity"
+        return entry
+    run = latest_completed_run(gh, repo, wf, exclude_run_id=current_run_id)
+    if run is None:
+        return entry
+    entry["run"] = run
+    entry["url"] = str(run.get("html_url") or "")
+    concl = str(run.get("conclusion") or "unknown")
+    entry["status"] = "unknown" if concl in ("cancelled", "neutral", "stale") else concl
+    ts = _parse_ts(run.get("updated_at") or run.get("created_at"))
+    if ts is not None:
+        entry["hours"] = round((now - ts).total_seconds() / 3600, 1)
+        if entry["hours"] > 2 * period_h + DEADMAN_SLACK_HOURS and state == "active":
+            entry["status"] = "stale"
+    anns = run_annotations(gh, repo, run)
+    if anns is None:
+        entry["annotations"] = "unknown"
     else:
-        tokens = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
-
-    data = urllib.parse.urlencode(
-        {
-            "grant_type": "refresh_token",
-            "client_id": tokens["rest_api_key"],
-            "client_secret": tokens["client_secret"],
-            "refresh_token": tokens["refresh_token"],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://kauth.kakao.com/oauth/token",
-        data=data,
-        headers={"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"},
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        res = json.loads(resp.read().decode("utf-8"))
-
-    tokens["access_token"] = res["access_token"]
-    if res.get("refresh_token"):
-        tokens["refresh_token"] = res["refresh_token"]
-    if TOKEN_FILE.exists() or not env_key:
-        TOKEN_FILE.write_text(json.dumps(tokens, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.chmod(TOKEN_FILE, 0o600)
-    return tokens
+        titles = [str(a.get("title") or "") for a in anns]
+        entry["needs_reauth"] = sum(t.startswith("needs_reauth") for t in titles)
+        entry["safe_push_dropped"] = sum(t.startswith("safe_push_dropped") for t in titles)
+    return entry
 
 
-def check_google_oauth_health() -> dict[str, Any]:
-    """Verify headless Gmail/Google OAuth2 auto-login token refresh."""
-    cid = os.environ.get("GOOGLE_CLIENT_ID") or os.environ.get("YOUTUBE_CLIENT_ID") or ""
-    csec = os.environ.get("GOOGLE_CLIENT_SECRET") or os.environ.get("YOUTUBE_CLIENT_SECRET") or ""
-    rtok = os.environ.get("GOOGLE_REFRESH_TOKEN") or os.environ.get("YOUTUBE_REFRESH_TOKEN") or ""
-    if not (cid and csec and rtok) and GOOGLE_FILE.exists():
-        g = json.loads(GOOGLE_FILE.read_text(encoding="utf-8"))
-        cid = g.get("client_id", "")
-        csec = g.get("client_secret", "")
-        rtok = g.get("refresh_token", "")
-    if not (cid and csec and rtok):
-        return {"ok": False, "status": "unconfigured"}
-
-    data = urllib.parse.urlencode(
-        {"client_id": cid, "client_secret": csec, "refresh_token": rtok, "grant_type": "refresh_token"}
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://oauth2.googleapis.com/token",
-        data=data,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
+def open_alert_issues(gh: Any, repo: str) -> Optional[int]:
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        return {"ok": bool(payload.get("access_token")), "status": "OK", "scope": payload.get("scope", "")}
-    except Exception as e:
-        return {"ok": False, "status": f"ERR({e.__class__.__name__})"}
+        items = gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []
+        return sum(1 for it in items if "pull_request" not in it)
+    except Exception:
+        return None
 
 
-def check_and_heal_github_run(repo: str, gh_token: str = "") -> dict[str, str]:
-    url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=1"
-    headers = {"User-Agent": "WealthStackSelfHealer/2.0"}
-    if gh_token:
-        headers["Authorization"] = f"Bearer {gh_token}"
-    req = urllib.request.Request(url, headers=headers)
+def last_youtube_upload(gh: Any, now: datetime) -> dict:
+    """Latest real upload in ytshorts history (dry-run and DRYRUN_ ids excluded)."""
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            runs = json.loads(resp.read().decode("utf-8")).get("workflow_runs", [])
-        if not runs:
-            return {"status": "none", "run": "-", "time": "-", "healed": "no"}
-        r = runs[0]
-        dt = datetime.fromisoformat(r["created_at"].replace("Z", "+00:00")).astimezone(KST)
-        st = str(r.get("conclusion") or r.get("status"))
-        healed = "no"
-        if st in ("failure", "cancelled", "timed_out") and gh_token:
-            wf_id = r.get("workflow_id")
-            dreq = urllib.request.Request(
-                f"https://api.github.com/repos/{repo}/actions/workflows/{wf_id}/dispatches",
-                data=json.dumps({"ref": "main"}).encode("utf-8"),
-                method="POST",
-                headers={
-                    "Authorization": f"Bearer {gh_token}",
-                    "Accept": "application/vnd.github+json",
-                    "Content-Type": "application/json",
-                    "User-Agent": "WealthStackSelfHealer/2.0",
-                },
-            )
-            try:
-                urllib.request.urlopen(dreq, timeout=10)
-                healed = "retriggered"
-                st = "healed"
-            except Exception:
-                pass
-        return {"status": st, "run": f"#{r.get('run_number')}", "time": dt.strftime("%m/%d %H:%M"), "healed": healed}
-    except Exception as e:
-        return {"status": f"err({e.__class__.__name__})", "run": "-", "time": "-", "healed": "no"}
+        raw = gh.get(f"/repos/{YT_REPO}/contents/{YT_HISTORY}", accept="application/vnd.github.raw")
+        data = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+    except Exception:
+        return {"status": "unknown", "at": None, "hours": None}
+    best: Optional[datetime] = None
+    days = data.values() if isinstance(data, dict) else [data]
+    for items in days:
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict) or not it.get("live_upload"):
+                continue
+            if str(it.get("video_id") or "").upper().startswith("DRYRUN") or it.get("upload_mode") == "dry_run":
+                continue
+            ts = _parse_ts(it.get("timestamp"))
+            if ts is not None and (best is None or ts > best):
+                best = ts
+    if best is None:
+        return {"status": "none", "at": None, "hours": None}
+    hours = round((now - best).total_seconds() / 3600, 1)
+    return {"status": "stale" if hours > YT_STALE_HOURS else "ok", "at": best.isoformat(), "hours": hours}
 
 
-def count_sitemap_urls(url: str) -> tuple[int, int]:
-    for attempt in range(3):
+def collect(gh: Any, now: Optional[datetime] = None, current_run_id: str = "", heal_gh: Any = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    report: dict[str, Any] = {"checked_at": now.astimezone(KST).strftime("%Y-%m-%d %H:%M KST"), "repos": []}
+    for label, repo, wfs in MONITORED:
+        entries = [collect_workflow(gh, repo, wf, p, now, current_run_id) for wf, p in wfs]
+        heals = []
+        if heal_gh is not None:
+            for e in entries:
+                if e["run"] is not None and e["status"] in ("failure", "timed_out"):
+                    heals.append(f"{e['workflow']}:{rerun_failed_once(heal_gh, repo, e['run'])}")
+        for e in entries:
+            e.pop("run", None)
+        report["repos"].append({"label": label, "repo": repo, "workflows": entries,
+                                "alert_issues": open_alert_issues(gh, repo), "heal": heals})
+    report["youtube"] = last_youtube_upload(gh, now)
+    report["safe_push_dropped"] = sum(e["safe_push_dropped"] for r in report["repos"] for e in r["workflows"])
+    report["needs_reauth"] = sum(e["needs_reauth"] for r in report["repos"] for e in r["workflows"])
+    return report
+
+
+def repo_verdict(r: dict) -> str:
+    sts = [e["status"] for e in r["workflows"]]
+    if any(s in FAIL_STATES for s in sts) or any(e["needs_reauth"] or e["safe_push_dropped"] for e in r["workflows"]):
+        return "FAIL"
+    if r["alert_issues"]:
+        return "FAIL"
+    if any(s == "unknown" for s in sts) or r["alert_issues"] is None:
+        return "UNK"
+    return "OK"
+
+
+def problems(report: dict) -> list[str]:
+    out: list[str] = []
+    for r in report["repos"]:
+        for e in r["workflows"]:
+            if e["status"] in FAIL_STATES:
+                out.append(f"{r['label']} {e['workflow']}: {e['status']}")
+            elif e["status"] == "unknown":
+                out.append(f"{r['label']} {e['workflow']}: unknown")
+            if e["needs_reauth"]:
+                out.append(f"{r['label']} {e['workflow']}: needs_reauth")
+            if e["safe_push_dropped"]:
+                out.append(f"{r['label']} {e['workflow']}: safe_push_dropped {e['safe_push_dropped']}")
+        if r["alert_issues"]:
+            out.append(f"{r['label']}: autopilot-alert issue open ({r['alert_issues']})")
+    yt = report["youtube"]
+    if yt["status"] != "ok":
+        out.append(f"youtube last upload: {yt['status']}" + (f" {yt['hours']}h" if yt["hours"] is not None else ""))
+    return out
+
+
+def _hours_short(r: dict) -> str:
+    hs = [e["hours"] for e in r["workflows"] if e["hours"] is not None]
+    return f"{min(hs):.0f}h" if hs else "-"
+
+
+def render_kakao(report: dict, problem_count: int) -> str:
+    head = f"[운영 리포트] {report['checked_at'][5:16]} " + ("정상" if problem_count == 0 else f"확인 필요 {problem_count}")
+    lines = [head]
+    for r in report["repos"]:
+        lines.append(f"{r['label']} {repo_verdict(r)} {_hours_short(r)}")
+    yt = report["youtube"]
+    lines.append("업로드 " + (f"{yt['hours']:.0f}h 전" if yt["hours"] is not None else yt["status"]))
+    return "\n".join(lines)[:200]
+
+
+def render_summary(report: dict, probs: list[str]) -> str:
+    lines = ["### 6개 저장소 운영 리포트", "", f"확인 시각: {report['checked_at']}", "",
+             "| 저장소 | 워크플로 | 상태 | 경과(h) | 링크 |", "|---|---|---|---|---|"]
+    for r in report["repos"]:
+        for e in r["workflows"]:
+            link = f"[run]({e['url']})" if e["url"] else "-"
+            lines.append(f"| {r['label']} | {e['workflow']} | {e['status']} | {e['hours'] if e['hours'] is not None else '-'} | {link} |")
+    yt = report["youtube"]
+    lines += ["", f"- YouTube 마지막 업로드: {yt['at'] or yt['status']}",
+              f"- safe_push_dropped: {report['safe_push_dropped']}", f"- needs_reauth: {report['needs_reauth']}"]
+    heals = [h for r in report["repos"] for h in r["heal"]]
+    if heals:
+        lines.append(f"- 재실행: {', '.join(heals)}")
+    if probs:
+        lines += ["", "확인 필요:"] + [f"- {p}" for p in probs]
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- Kakao token (M-02)
+class KakaoAuthError(Exception):
+    """Carries only a reason code (e.g. http_401, invalid_grant)."""
+
+
+@dataclass
+class KakaoTokens:
+    rest_api_key: str
+    client_secret: str
+    refresh_token: str
+    access_token: str = ""
+    new_refresh_token: str = ""
+    source: str = "env"
+    extra: dict = field(default_factory=dict)
+
+
+def load_kakao_credentials(env: dict[str, str]) -> Optional[KakaoTokens]:
+    key, ref = env.get("KAKAO_REST_API_KEY", "").strip(), env.get("KAKAO_REFRESH_TOKEN", "").strip()
+    if key and ref:
+        return KakaoTokens(key, env.get("KAKAO_CLIENT_SECRET", "").strip(), ref)
+    if env.get("GITHUB_ACTIONS") != "true" and TOKEN_FILE.exists():
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "WealthStackSelfHealer/2.0"})
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                code = resp.status
-                root = ET.fromstring(resp.read())
-            return code, len(list(root))
+            d = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+            return KakaoTokens(d["rest_api_key"], d.get("client_secret", ""), d["refresh_token"], source="file", extra=d)
         except Exception:
-            if attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
-    return 0, 0
+            return None
+    return None
 
 
-def check_http_ok(url: str) -> int:
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "WealthStackSelfHealer/2.0"})
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return resp.status
-        except Exception:
-            if attempt < 2:
-                time.sleep(1.0)
-    return 0
-
-
-def build_report_text() -> tuple[str, dict[str, Any]]:
-    now_kst = datetime.now(KST).strftime("%Y-%m-%d %H:%M KST")
-    gh_token = os.environ.get("GH_PAT", "").strip()
-    if not gh_token and (Path.home() / ".git-credentials").exists():
-        raw_cred = (Path.home() / ".git-credentials").read_text(errors="ignore")
-        if "dream8837z:" in raw_cred:
-            gh_token = raw_cred.split("dream8837z:")[1].split("@github.com")[0].strip()
-
-    pseo_run = check_and_heal_github_run("dream8837z/pseo-revenue-autopilot", gh_token)
-    ms_run = check_and_heal_github_run("dream8837z/passive-income-microsaas-autopilot", gh_token)
-    tf_run = check_and_heal_github_run("dream8837z/devtool-ai-utility-autopilot", gh_token)
-    g_auth = check_google_oauth_health()
-
-    pseo_code, pseo_cnt = count_sitemap_urls("https://dream8837z.github.io/pseo-revenue-autopilot/sitemap.xml")
-    ms_code, ms_cnt = count_sitemap_urls("https://dream8837z.github.io/passive-income-microsaas-autopilot/sitemap.xml")
-    tf_code, tf_cnt = count_sitemap_urls("https://dream8837z.github.io/devtool-ai-utility-autopilot/sitemap.xml")
-    root_code = check_http_ok("https://dream8837z.github.io/")
-    ads_code = check_http_ok("https://dream8837z.github.io/ads.txt")
-
-    total_pages = pseo_cnt + ms_cnt + tf_cnt
-    all_ok = (
-        pseo_run["status"] in ("success", "healed")
-        and ms_run["status"] in ("success", "healed")
-        and tf_run["status"] in ("success", "healed")
-        and pseo_code == 200
-        and ms_code == 200
-        and tf_code == 200
-        and root_code == 200
-        and ads_code == 200
-    )
-    badge = "✅ 자가진단 정상" if all_ok else "🔧 자동복구 가동"
-    g_badge = "OK" if g_auth["ok"] else g_auth["status"]
-
-    text = (
-        f"[자가진단·진화 리포트] {badge}\n"
-        f"• {now_kst} | 총 {total_pages}p\n"
-        f"• 머니핀랩:{pseo_run['status']}({pseo_cnt}p)\n"
-        f"• Wealth:{ms_run['status']}({ms_cnt}p) Tool:{tf_run['status']}({tf_cnt}p)\n"
-        f"• Gmail인증:{g_badge} / ads:{ads_code}"
-    )
-    summary = {
-        "checked_at": now_kst,
-        "all_ok": all_ok,
-        "google_oauth": g_auth,
-        "pseo": {"run": pseo_run, "http": pseo_code, "pages": pseo_cnt},
-        "wealthstack": {"run": ms_run, "http": ms_code, "pages": ms_cnt},
-        "toolforge": {"run": tf_run, "http": tf_code, "pages": tf_cnt},
-        "root_http": root_code,
-        "ads_txt_http": ads_code,
-        "total_pages": total_pages,
-    }
-    return text, summary
-
-
-def send_kakao_memo(access_token: str, text: str) -> dict[str, Any]:
-    template = {
-        "object_type": "text",
-        "text": text[:200],
-        "link": {
-            "web_url": "https://dream8837z.github.io/",
-            "mobile_web_url": "https://dream8837z.github.io/",
-        },
-        "button_title": "통합 수익 포털 열기",
-    }
-    data = urllib.parse.urlencode(
-        {"template_object": json.dumps(template, ensure_ascii=False)}
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://kapi.kakao.com/v2/api/talk/memo/default/send",
-        data=data,
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/x-www-form-urlencoded;charset=utf-8",
-        },
-    )
+def default_post_form(url: str, form: dict[str, str], headers: dict[str, str]) -> dict:
+    req = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode("utf-8"), headers=headers)
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def main() -> None:
-    import sys
-    silent_if_ok = "--silent-if-ok" in sys.argv
-    rotate_log_if_needed()
-    tokens = load_or_refresh_tokens()
-    text, summary = build_report_text()
-    any_healed = any(
-        summary[k]["run"].get("healed") == "retriggered"
-        for k in ("pseo", "wealthstack", "toolforge")
-    )
-    if silent_if_ok and summary["all_ok"] and not any_healed:
-        print(json.dumps({"kakao_result": "skipped_silent_ok", "summary": summary}, indent=2, ensure_ascii=False))
-        return
-    res = send_kakao_memo(tokens["access_token"], text)
-    print(json.dumps({"kakao_result": res, "message": text, "summary": summary}, indent=2, ensure_ascii=False))
+def refresh_kakao(tokens: KakaoTokens, post_form: Callable[..., dict] = default_post_form) -> KakaoTokens:
+    form = {"grant_type": "refresh_token", "client_id": tokens.rest_api_key, "refresh_token": tokens.refresh_token}
+    if tokens.client_secret:
+        form["client_secret"] = tokens.client_secret
+    try:
+        res = post_form("https://kauth.kakao.com/oauth/token", form,
+                        {"Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+    except urllib.error.HTTPError as exc:
+        reason = f"http_{exc.code}"
+        try:
+            body = json.loads(exc.read().decode("utf-8"))
+            if body.get("error") in ("invalid_grant", "invalid_client"):
+                reason = str(body["error"])
+        except Exception:
+            pass
+        raise KakaoAuthError(reason) from None
+    except Exception as exc:  # noqa: BLE001
+        raise KakaoAuthError(error_code(exc)) from None
+    if not res.get("access_token"):
+        raise KakaoAuthError("no_access_token")
+    tokens.access_token = str(res["access_token"])
+    new_ref = str(res.get("refresh_token") or "")
+    if new_ref and new_ref != tokens.refresh_token:
+        tokens.new_refresh_token = new_ref
+    return tokens
+
+
+def seal_secret(public_key_b64: str, value: str) -> str:
+    from nacl import encoding, public  # PyNaCl; ImportError handled by caller
+
+    box = public.SealedBox(public.PublicKey(public_key_b64.encode("utf-8"), encoding.Base64Encoder()))
+    return base64.b64encode(box.encrypt(value.encode("utf-8"))).decode("utf-8")
+
+
+def rotate_refresh_secret(new_refresh: str, pat: str, repo: str, gh_factory: Callable[[str], Any] = GitHubClient,
+                          sealer: Callable[[str, str], str] = seal_secret) -> str:
+    """Write the rotated refresh token to the repo secret. Returns "rotated" or raises KakaoAuthError(code)."""
+    if not pat:
+        raise KakaoAuthError("no_secrets_pat")
+    try:
+        gh = gh_factory(pat)
+        key = gh.get(f"/repos/{repo}/actions/secrets/public-key")
+        try:
+            encrypted = sealer(key["key"], new_refresh)
+        except ImportError:
+            raise KakaoAuthError("pynacl_missing") from None
+        gh.put(f"/repos/{repo}/actions/secrets/{SECRET_NAME}", {"encrypted_value": encrypted, "key_id": key["key_id"]})
+    except KakaoAuthError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise KakaoAuthError(error_code(exc)) from None
+    return "rotated"
+
+
+def send_kakao_memo(access_token: str, text: str, post_form: Callable[..., dict] = default_post_form) -> dict:
+    template = {
+        "object_type": "text",
+        "text": text[:200],
+        "link": {"web_url": "https://dream8837z.github.io/", "mobile_web_url": "https://dream8837z.github.io/"},
+        "button_title": "사이트 열기",
+    }
+    try:
+        res = post_form("https://kapi.kakao.com/v2/api/talk/memo/default/send",
+                        {"template_object": json.dumps(template, ensure_ascii=False)},
+                        {"Authorization": f"Bearer {access_token}",
+                         "Content-Type": "application/x-www-form-urlencoded;charset=utf-8"})
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reason": error_code(exc)}
+    return {"ok": res.get("result_code") == 0, "reason": "" if res.get("result_code") == 0 else "result_code"}
+
+
+# --------------------------------------------------------------------------- ledger (plan 7.4)
+def already_sent_today(day: str, ledger_dir: Path = LEDGER_DIR) -> bool:
+    return ledger_dir.is_dir() and any(p.name.startswith(f"{day}_") for p in ledger_dir.glob("*.json"))
+
+
+def write_ledger(day: str, run_id: str, problem_count: int, ledger_dir: Path = LEDGER_DIR) -> Path:
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    path = ledger_dir / f"{day}_{run_id or 'local'}.json"
+    path.write_text(json.dumps({"date": day, "run_id": run_id, "problems": problem_count,
+                                "sent_at": datetime.now(KST).isoformat(timespec="seconds")}) + "\n", encoding="utf-8")
+    return path
+
+
+# --------------------------------------------------------------------------- issue
+def upsert_alert_issue(gh: Any, repo: str, body: str) -> str:
+    try:
+        for it in gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []:
+            if it.get("title") == ALERT_TITLE and "pull_request" not in it:
+                gh.post(f"/repos/{repo}/issues/{it['number']}/comments", {"body": body})
+                return "commented"
+        gh.post(f"/repos/{repo}/issues", {"title": ALERT_TITLE, "body": body, "labels": [ALERT_LABEL]})
+        return "created"
+    except Exception as exc:  # noqa: BLE001
+        return f"issue_failed:{error_code(exc)}"
+
+
+# --------------------------------------------------------------------------- main flow
+@dataclass
+class Deps:
+    read_gh: Any
+    issue_gh: Any
+    heal_gh: Any = None
+    post_form: Callable[..., dict] = default_post_form
+    gh_factory: Callable[[str], Any] = GitHubClient
+    sealer: Callable[[str, str], str] = seal_secret
+    ledger_dir: Path = LEDGER_DIR
+    now: Optional[datetime] = None
+
+
+def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> int:
+    dry_run = env.get("DRY_RUN", "false").strip().lower() == "true"
+    repo = env.get("GITHUB_REPOSITORY") or OWN_REPO
+    run_id = env.get("GITHUB_RUN_ID", "")
+    summary_path = env.get("GITHUB_STEP_SUMMARY", "")
+    now = deps.now or datetime.now(timezone.utc)
+    day = now.astimezone(KST).strftime("%Y-%m-%d")
+    exit_code = 0
+
+    report = collect(deps.read_gh, now, run_id, heal_gh=None if dry_run else deps.heal_gh)
+    probs = problems(report)
+
+    kakao: dict[str, Any] = {"sent": False, "reason": ""}
+    rotation = "not_needed"
+    issue_notes: list[str] = []
+    tokens = load_kakao_credentials(env)
+    if dry_run:
+        kakao["reason"] = "dry_run"
+    elif already_sent_today(day, deps.ledger_dir):
+        kakao["reason"] = "already_sent_today"
+    elif tokens is None:
+        kakao["reason"] = "kakao_unconfigured"
+        out("::warning title=needs_reauth::Kakao credentials missing (reason=unconfigured)")
+        issue_notes.append("Kakao 자격증명 없음")
+    else:
+        try:
+            refresh_kakao(tokens, deps.post_form)
+        except KakaoAuthError as exc:
+            kakao["reason"] = f"needs_reauth:{exc}"
+            out(f"::warning title=needs_reauth::Kakao token refresh failed (reason={exc})")
+            issue_notes.append(f"Kakao 재인증 필요 ({exc})")
+        else:
+            if tokens.new_refresh_token:
+                if tokens.source == "file":
+                    data = dict(tokens.extra, refresh_token=tokens.new_refresh_token)
+                    data.pop("access_token", None)
+                    TOKEN_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                    os.chmod(TOKEN_FILE, 0o600)
+                    rotation = "rotated_local_file"
+                else:
+                    try:
+                        rotation = rotate_refresh_secret(tokens.new_refresh_token, env.get("GH_SECRETS_PAT", ""),
+                                                         repo, deps.gh_factory, deps.sealer)
+                    except KakaoAuthError as exc:
+                        rotation = f"rotation_failed:{exc}"
+                        out(f"::error title=kakao_rotation::refresh token rotation failed (reason={exc})")
+                        issue_notes.append(f"Kakao refresh token 회전 실패 ({exc}): 다음 실행 전 시크릿을 수동 갱신하세요")
+                        exit_code = 1
+                tokens.new_refresh_token = ""
+            res = send_kakao_memo(tokens.access_token, render_kakao(report, len(probs)), deps.post_form)
+            tokens.access_token = ""
+            kakao = {"sent": res["ok"], "reason": res["reason"]}
+            if res["ok"]:
+                write_ledger(day, run_id, len(probs), deps.ledger_dir)
+            else:
+                out(f"::warning title=kakao_send::Kakao send failed (reason={res['reason']})")
+                issue_notes.append(f"Kakao 발송 실패 ({res['reason']})")
+
+    for p in probs:
+        out(f"::warning title=autopilot-alert::{p}")
+    text = render_summary(report, probs)
+    text += f"\n- Kakao: {'sent' if kakao['sent'] else kakao['reason']}\n- token rotation: {rotation}\n"
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    issue = "none"
+    if (probs or issue_notes) and not dry_run:
+        issue = upsert_alert_issue(deps.issue_gh, repo, text + "".join(f"\n- {n}" for n in issue_notes))
+    out(json.dumps({"problems": len(probs), "kakao": kakao, "rotation": rotation, "issue": issue}, ensure_ascii=False))
+    return exit_code
+
+
+def main() -> int:
+    env = dict(os.environ)
+    read_token = env.get("GH_READ_TOKEN", "").strip() or env.get("GITHUB_TOKEN", "").strip()
+    deps = Deps(read_gh=GitHubClient(read_token), issue_gh=GitHubClient(env.get("GITHUB_TOKEN", "").strip()),
+                heal_gh=GitHubClient(env["GH_READ_TOKEN"].strip()) if env.get("GH_READ_TOKEN", "").strip() else None)
+    return run(env, deps)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,0 +1,2 @@
+# side-effect ledgers (plan 7.2 category 3). "dir/" = append-only per-run files.
+kakao_sent/

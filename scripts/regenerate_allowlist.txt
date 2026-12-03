@@ -1,0 +1,2 @@
+# safe_push regenerate allowlist (plan 7.2). Format: kind:<path-glob>:<command>
+# This repository commits only the append-only Kakao ledger; nothing is regenerated.

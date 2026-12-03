@@ -1,0 +1,1 @@
+# non-regenerable files (plan 7.2 category 4). None in this repository.

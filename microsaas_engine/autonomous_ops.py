@@ -226,39 +226,20 @@ def evolve_daily_market_brief(cfg: SiteConfig, market: dict[str, Any]) -> tuple[
 
 
 def self_heal_github_workflows(gh_token: str, repos: list[str]) -> list[str]:
-    """Inspect latest workflow runs across all repos and auto-retrigger any failed workflow."""
+    """Re-run failed jobs of the latest completed run once per run_id (M-03). See gh_ops.rerun_failed_once."""
+    from .gh_ops import GitHubClient, latest_completed_run, rerun_failed_once
+
     healed: list[str] = []
     if not gh_token:
         return healed
+    gh = GitHubClient(gh_token)
     for repo in repos:
-        url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=1"
-        req = urllib.request.Request(
-            url,
-            headers={"Authorization": f"Bearer {gh_token}", "User-Agent": "SelfHealer/2.0"},
-        )
-        try:
-            _, raw = request_with_retry(req, retries=2)
-            runs = json.loads(raw.decode("utf-8")).get("workflow_runs", [])
-            if not runs:
-                continue
-            latest = runs[0]
-            if latest.get("status") == "completed" and latest.get("conclusion") in ("failure", "cancelled", "timed_out"):
-                wf_id = latest.get("workflow_id")
-                dreq = urllib.request.Request(
-                    f"https://api.github.com/repos/{repo}/actions/workflows/{wf_id}/dispatches",
-                    data=json.dumps({"ref": "main"}).encode("utf-8"),
-                    method="POST",
-                    headers={
-                        "Authorization": f"Bearer {gh_token}",
-                        "Accept": "application/vnd.github+json",
-                        "Content-Type": "application/json",
-                        "User-Agent": "SelfHealer/2.0",
-                    },
-                )
-                urllib.request.urlopen(dreq, timeout=10)
-                healed.append(f"retriggered:{repo}#{latest.get('run_number')}")
-        except Exception:
+        run = latest_completed_run(gh, repo)
+        if run is None:
             continue
+        res = rerun_failed_once(gh, repo, run)
+        if res == "rerun_requested":
+            healed.append(f"rerun:{repo}#{run.get('run_number')}")
     return healed
 
 
