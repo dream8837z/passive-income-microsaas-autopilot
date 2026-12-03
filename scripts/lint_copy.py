@@ -235,8 +235,10 @@ def lint_cards(tree: Tree) -> list[tuple[int, str, str]]:
         tmax, dmax = (10, 18) if compact else (14, 40)
         if "card--featured" in card.classes():
             tmax, dmax = 30, 80
-        t = ids.get(card.attrs.get("aria-labelledby", ""))
-        d = ids.get(card.attrs.get("aria-describedby", ""))
+        t = ids.get(card.attrs.get("aria-labelledby", "")) or next(
+            (n for n in card.iter() if "card__title" in n.classes()), None)
+        d = ids.get(card.attrs.get("aria-describedby", "")) or next(
+            (n for n in card.iter() if {"card__desc", "card__preview"} & set(n.classes())), None)
         tl = len(t.visible_text().strip()) if t is not None else 0
         dl = len(d.visible_text().strip()) if d is not None else 0
         if tl > tmax:
