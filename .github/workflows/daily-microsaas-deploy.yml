@@ -35,8 +35,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: data/page_hashes.json
-          key: page-hashes-${{ github.run_id }}
-          restore-keys: page-hashes-
+          key: pseo-hashes-${{ github.run_id }}
+          restore-keys: pseo-hashes-
 
       - name: Run unit & integration tests
         run: python3 -m unittest discover -s tests -v
