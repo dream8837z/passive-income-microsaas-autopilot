@@ -12,6 +12,7 @@ import hashlib
 import html
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -81,15 +82,45 @@ def note(kind: str, text_html: str) -> str:
 # ---------------------------------------------------------------- assets
 
 
+def min_css(src: str) -> str:
+    """Stage 3 weight pass: drop comments and collapse whitespace. Source files stay byte-identical to WS-1
+    (test_common_drift); only the published bundle is minified. ':' is left alone (descendant `a :hover`)."""
+    s = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    s = re.sub(r"\s+", " ", s)
+    s = re.sub(r"\s*([{};,>])\s*", r"\1", s)
+    return s.replace(";}", "}").strip() + "\n"
+
+
+def min_js(src: str) -> str:
+    """Conservative: strip indentation, blank lines and whole-line // comments (app.js has no template literals,
+    every statement keeps its own line so ASI is unchanged)."""
+    out = []
+    for line in src.splitlines():
+        t = line.strip()
+        if not t or t.startswith("//") or (t.startswith("/*") and t.endswith("*/") and "*/" not in t[2:-2]):
+            continue
+        out.append(t)
+    return "\n".join(out) + "\n"
+
+
+# One 0.3 KB site icon, declared in <head> so browsers stop requesting the missing /favicon.ico (404 per page view).
+FAVICON_SVG = (b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+               b'<rect width="64" height="64" rx="12" fill="#0f7a52"/><text x="32" y="45" text-anchor="middle" '
+               b'font-family="-apple-system,Segoe UI,Roboto,sans-serif" font-size="36" font-weight="700" fill="#fff">W</text></svg>')
+
+
 @lru_cache(maxsize=1)
 def assets() -> dict[str, bytes]:
-    """{published path: bytes} for the hashed CSS and JS (one file each)."""
-    css = b"".join((WEB / "ds" / n).read_bytes() for n in ("tokens.css", "site.css")) + (WEB / "microsaas.css").read_bytes()
-    js = (WEB / "app.js").read_bytes()
+    """{published path: bytes} for the hashed CSS and JS (one file each), minified (stage 3)."""
+    css_src = "".join((WEB / "ds" / n).read_text(encoding="utf-8") for n in ("tokens.css", "site.css"))
+    css_src += (WEB / "microsaas.css").read_text(encoding="utf-8")
+    css = min_css(css_src).encode("utf-8")
+    js = min_js((WEB / "app.js").read_text(encoding="utf-8")).encode("utf-8")
     out = {}
     for name, ext, data in (("site", "css", css), ("app", "js", js)):
         h = hashlib.sha256(data).hexdigest()[:10]
         out[f"assets/{name}.{h}.{ext}"] = data
+    out["favicon.svg"] = FAVICON_SVG
     return out
 
 
@@ -391,6 +422,7 @@ def render_page(
   <meta property="og:description" content="{esc(desc)}">
   <meta property="og:url" content="{esc(url)}">
   <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="{bp}/favicon.svg" type="image/svg+xml">
   <link rel="manifest" href="{bp}/manifest.json">
   {HEAD_THEME_JS}
   <link rel="stylesheet" href="{bp}/{asset_path('site')}">

@@ -509,7 +509,7 @@ def build_section_hubs(cfg: SiteConfig, market: dict[str, Any], families: dict[s
     # apps hub
     rel = "apps/index.html"
     cards = "".join(
-        f'<a class="card card--tool" href="{bp}/{r}" aria-labelledby="ap{i}-t" aria-describedby="ap{i}-d">'
+        f'<a class="card card--tool" href="{bp}/{r}">'
         f'<span class="card__title" id="ap{i}-t">{esc(n)}</span><span class="card__desc" id="ap{i}-d">{esc(d)}</span></a>'
         for i, (r, n, d) in enumerate(apps)
     )
@@ -544,7 +544,7 @@ def build_core_pages(
         ("saas", "SaaS", "Subscribers needed"),
     ]
     cards = "".join(
-        f'<a class="card card--tool" href="{bp}/{s}/" aria-labelledby="c-{s}-t" aria-describedby="c-{s}-d">'
+        f'<a class="card card--tool" href="{bp}/{s}/">'
         f'<span class="tag">Section</span><span class="card__title" id="c-{s}-t">{esc(t)}</span>'
         f'<span class="card__desc" id="c-{s}-d">{esc(d)}</span></a>'
         for s, t, d in cards_def

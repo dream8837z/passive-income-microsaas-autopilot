@@ -703,7 +703,7 @@ def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, 
         <text x="210" y="252" text-anchor="middle" fill="${{fg}}" font-family="Georgia,serif" font-size="26" font-weight="700">${{line2}}</text>
         <line x1="120" y1="310" x2="300" y2="310" stroke="${{currentItem.accent}}" stroke-width="1.5"/>
         <text x="210" y="352" text-anchor="middle" fill="${{fg}}" opacity="0.78" font-family="sans-serif" font-size="13" letter-spacing="2">${{escapeXml(currentItem.name.toUpperCase())}}</text>
-        <text x="210" y="380" text-anchor="middle" fill="${{currentItem.accent}}" font-family="sans-serif" font-size="11">PUBLIC DOMAIN EDITION</text>
+        <text x="210" y="380" text-anchor="middle" fill="${{currentItem.accent}}" font-family="sans-serif" font-size="13">PUBLIC DOMAIN EDITION</text>
       </svg>`;
     }}
 

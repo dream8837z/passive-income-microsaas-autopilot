@@ -3,7 +3,7 @@
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--accent:#3ccf8e;--accent-ink:#0b1020;--accent-weak:#10281e}}
 :root[data-theme="dark"]{--accent:#3ccf8e;--accent-ink:#0b1020;--accent-weak:#10281e}
 .ygg-footer p a{display:inline;min-height:0}
-.ygg-footer .inline{color:var(--accent)}
+.ygg-footer .inline{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
 /* page head */
 .page-head{margin:var(--s4) 0 var(--s5)}
 .page-head h1{margin:0 0 var(--s2)}
