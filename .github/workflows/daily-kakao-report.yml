@@ -1,10 +1,10 @@
 name: Daily Kakao ops report
 
 # WS-4 single Kakao sender for all six repositories (plan 7.3, M-01/M-02/M-03).
-# Schedule change to "17 9 * * *" is M-17 (later bundle W).
+# 09:17 UTC (18:17 KST), off the top of the hour (M-17).
 on:
   schedule:
-    - cron: "0 9 * * *"
+    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
