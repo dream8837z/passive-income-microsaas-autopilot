@@ -1,0 +1,15 @@
+/* YGG design tokens - original (WS-1). Plan section 3.2. Copy byte-identical to the top of each site CSS. */
+:root{--bg:#ffffff;--surface:#f6f7f9;--surface-2:#eef1f5;--border:#dde2e8;--border-input:#7a828f;
+ --text:#14171c;--text-2:#4a5260;--text-3:#5f6774;--brand:#1a4fe0;--brand-ink:#ffffff;--brand-weak:#e8efff;
+ --accent:var(--brand);--accent-ink:var(--brand-ink);--accent-weak:var(--brand-weak);
+ --ok:#0f7a52;--warn:#9a5100;--danger:#c62828;--ad-label:var(--text-3);--focus:var(--accent);
+ --font:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR","Segoe UI",Roboto,sans-serif;
+ --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+ --fs-xs:.8125rem;--fs-sm:.875rem;--fs-md:1rem;--fs-lg:1.125rem;--fs-xl:1.375rem;--fs-2xl:1.75rem;--lh:1.65;--lh-tight:1.3;
+ --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;--radius:10px;--radius-sm:6px;--maxw:1080px;--maxw-text:720px;--header-h:56px}
+/* 다크 두 블록은 문자 단위로 같다(check_contrast가 비교). 사이트 accent 블록은 §3.4 */
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1115;--surface:#171a20;--surface-2:#1e222a;--border:#2a2f38;--border-input:#6b7585;--text:#e9ecf1;--text-2:#b3bac6;--text-3:#9099a6;--brand:#6d97ff;--brand-ink:#0b1020;--brand-weak:#1b2540;--ok:#3ccf8e;--warn:#f0a040;--danger:#ff6b6b}}
+:root[data-theme="dark"]{--bg:#0f1115;--surface:#171a20;--surface-2:#1e222a;--border:#2a2f38;--border-input:#6b7585;--text:#e9ecf1;--text-2:#b3bac6;--text-3:#9099a6;--brand:#6d97ff;--brand-ink:#0b1020;--brand-weak:#1b2540;--ok:#3ccf8e;--warn:#f0a040;--danger:#ff6b6b}
+html{-webkit-text-size-adjust:100%} body{margin:0;background:var(--bg);color:var(--text);font:var(--fs-md)/var(--lh) var(--font);overflow-wrap:break-word} @media (min-width:768px){html{scroll-padding-top:calc(var(--header-h) + 8px)}}  @media (max-width:767px){html{scroll-padding-bottom:100px}}
+:lang(ko){word-break:keep-all} pre,code,.url,td.break{overflow-wrap:anywhere} h1,h2,h3{line-height:var(--lh-tight);font-weight:700} h1{font-size:var(--fs-2xl)} h2{font-size:var(--fs-xl)} h3{font-size:var(--fs-lg)}
+input,select,textarea{font-size:var(--fs-md)} :focus-visible{outline:2px solid var(--focus);outline-offset:2px} @media (forced-colors:active){.ygg-nav,.ygg-subnav{mask-image:none;-webkit-mask-image:none}} @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}}

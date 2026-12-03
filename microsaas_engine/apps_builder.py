@@ -1,4 +1,4 @@
-"""Builds 4 interactive, zero-backend Vibe-Coded B2B Micro-SaaS web apps."""
+"""Four browser apps that keep data on the device (Clutch, PropYield, DiviFlow, PD-POD Studio). M-09 DS markup."""
 from __future__ import annotations
 
 import json
@@ -6,86 +6,94 @@ from typing import Any
 
 from .config import SiteConfig
 from .public_domain_db import PUBLIC_DOMAIN_CATALOG
-from .templates import render_ad_slot, render_page
+from .pseo_pages import fx_note, is_live
+from .templates import ICON_OK, ICON_WARN, base_path, render_page
+
+
+def RELATED_APPS(bp: str, rel: str) -> list[tuple[str, str]]:
+    items = [("Savings interest calculator", f"{bp}/hysa/"), ("Dividend income calculator", f"{bp}/dividend/"),
+             ("Rental vs NNN lease pages", f"{bp}/property/"), ("All browser apps", f"{bp}/apps/")]
+    return items[1:] if "passive-income" in rel else items[:3]
 
 
 def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]:
     rel = "apps/clutch-driving-instructor.html"
-    title = "Clutch — Free Driving Instructor Student & Lesson Manager App"
+    title = "Clutch driving instructor lesson manager"
     desc = (
-        "Free browser-based B2B management app for independent driving instructors. "
-        "Track 30+ learners, lesson bookings, skill checklists, payments, and print progress reports offline."
+        "Free browser app for independent driving instructors: track learners, book lessons, tick off skills, "
+        "log fees and print progress reports. Data stays on your device."
     )
     body = f"""
-    <section class="hero">
-      <span class="badge green">Vibe-Coded B2B Micro-SaaS • 100% Free &amp; Offline-Ready</span>
-      <h1>Clutch — Driving Instructor &amp; Learner Manager</h1>
-      <p class="muted">Manage active learners, lesson bookings, skill readiness toggles, and monthly revenue directly in your browser. All data saves automatically to your device with 1-click JSON backup and printable student progress sheets.</p>
-      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:14px" class="no-print">
-        <button class="btn" type="button" id="clutchExport">Export Backup (JSON)</button>
-        <button class="btn secondary" type="button" id="clutchImport">Import Backup</button>
-        <input id="importFile" type="file" accept=".json,application/json" style="display:none">
-        <button class="btn secondary" type="button" id="clutchPrint">Print Progress Report</button>
-        <button class="btn secondary" type="button" id="clutchDemo">Load Demo Students</button>
-      </div>
-      <p id="clutchStatus" class="muted" role="status" aria-live="polite"></p>
-    </section>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Active Learners</div><div class="kpi-val acc" id="kpiStudents">0</div></div>
-      <div class="kpi"><div class="kpi-label">Upcoming Lessons</div><div class="kpi-val" id="kpiLessons">0</div></div>
-      <div class="kpi"><div class="kpi-label">Avg Test Readiness</div><div class="kpi-val pos" id="kpiReady">0%</div></div>
-      <div class="kpi"><div class="kpi-label">Logged Lesson Revenue</div><div class="kpi-val pos" id="kpiRev">$0</div></div>
-    </div>
-
-    {render_ad_slot(cfg, "clutch-top")}
-
-    <div class="grid-2">
-      <section class="card no-print">
-        <h2>Add New Learner</h2>
-        <form id="studentForm">
-          <label>Learner Full Name<input id="sName" required maxlength="80" placeholder="e.g. Alex Carter"></label>
-          <label>Phone / Contact<input id="sPhone" maxlength="40" placeholder="e.g. +1 555-0192"></label>
-          <label>Hourly Lesson Rate (USD)<input id="sRate" type="number" min="10" step="1" value="65"></label>
-          <label>Target Driving Test Date<input id="sTestDate" type="date"></label>
-          <button class="btn green" type="submit">Add Learner</button>
+    <header class="page-head">
+      <h1>Track learners and lessons as a driving instructor</h1>
+      <p class="lead">Add learners, book lessons, tick off skills and see fees in one place. Everything is saved in this browser; export a backup file to move it to another device.</p>
+    </header>
+    <div class="grid-2 sec">
+      <section class="panel no-print" aria-labelledby="add-t">
+        <h2 id="add-t">Add a learner</h2>
+        <form id="studentForm" class="app-form">
+          <div class="field"><label for="sName">Full name</label><input id="sName" required maxlength="80" autocomplete="off" placeholder="e.g. Alex Carter"></div>
+          <div class="field"><label for="sPhone">Phone</label><input id="sPhone" maxlength="40" autocomplete="off" inputmode="tel" placeholder="e.g. +1 555-0192"></div>
+          <div class="field"><label for="sRate">Hourly rate (USD)</label><input id="sRate" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="65"></div>
+          <div class="field"><label for="sTestDate">Driving test date</label><input id="sTestDate" type="date"></div>
+          <div><button class="btn btn-primary" type="submit">Add learner</button></div>
         </form>
       </section>
 
-      <section class="card no-print">
-        <h2>Book a Lesson (Calendar)</h2>
-        <form id="lessonForm">
-          <label>Select Learner<select id="lStudent" required></select></label>
-          <label>Lesson Date &amp; Time<input id="lDateTime" type="datetime-local" required></label>
-          <label>Duration (Hours)<input id="lHours" type="number" min="0.5" max="4" step="0.5" value="2"></label>
-          <label>Focus Topic<input id="lTopic" maxlength="120" placeholder="e.g. Parallel parking &amp; highway merge"></label>
-          <button class="btn" type="submit">Schedule Lesson</button>
+      <section class="panel no-print" aria-labelledby="book-t">
+        <h2 id="book-t">Book a lesson</h2>
+        <form id="lessonForm" class="app-form">
+          <div class="field"><label for="lStudent">Learner</label><select id="lStudent" required></select></div>
+          <div class="field"><label for="lDateTime">Date and time</label><input id="lDateTime" type="datetime-local" required></div>
+          <div class="field"><label for="lHours">Length (hours)</label><input id="lHours" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="2"></div>
+          <div class="field"><label for="lTopic">Focus</label><input id="lTopic" maxlength="120" autocomplete="off" placeholder="e.g. Parallel parking"></div>
+          <div><button class="btn btn-secondary" type="submit">Book lesson</button></div>
         </form>
       </section>
     </div>
 
-    <section class="card">
-      <h2>Active Learners &amp; Skill Mastery Toggles</h2>
-      <p class="muted">Click any skill badge to toggle mastery status. Progress updates automatically for test-day readiness.</p>
+    <div class="kpi-grid sec" role="list">
+      <div class="kpi" role="listitem"><span class="kpi-label">Learners</span><span class="kpi-val" id="kpiStudents">0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Lessons booked</span><span class="kpi-val" id="kpiLessons">0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Average test readiness</span><span class="kpi-val" id="kpiReady">0%</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Lesson fees logged</span><span class="kpi-val" id="kpiRev">$0</span></div>
+    </div>
+
+    <section class="sec" aria-labelledby="lr-t">
+      <h2 id="lr-t">Learners and skills</h2>
+      <p class="muted">Press a skill to mark it learned. Readiness updates as you go.</p>
       <div id="studentList"></div>
     </section>
 
-    <section class="card">
-      <h2>Scheduled Lessons Calendar</h2>
-      <div style="overflow-x:auto">
+    <section class="sec" aria-labelledby="ls-t">
+      <h2 id="ls-t">Booked lessons</h2>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Booked lessons">
         <table>
-          <thead><tr><th>Date &amp; Time</th><th>Learner</th><th>Hours</th><th>Focus</th><th>Fee</th><th class="no-print">Action</th></tr></thead>
+          <caption>Lessons in date order</caption>
+          <thead><tr><th scope="col">Date and time</th><th scope="col">Learner</th><th scope="col">Hours</th><th scope="col">Focus</th><th scope="col" class="num">Fee</th><th scope="col" class="no-print">Action</th></tr></thead>
           <tbody id="lessonTable"></tbody>
         </table>
       </div>
     </section>
 
-    {render_ad_slot(cfg, "clutch-bottom")}
+    <section class="sec no-print" aria-labelledby="bk-t">
+      <h2 id="bk-t">Backup and print</h2>
+      <div class="actions">
+        <button class="btn btn-secondary" type="button" id="clutchExport">Export backup (JSON)</button>
+        <button class="btn btn-secondary" type="button" id="clutchImport">Import backup</button>
+        <input id="importFile" class="hidden-input" type="file" accept=".json,application/json" aria-label="Backup file">
+        <button class="btn btn-secondary" type="button" id="clutchPrint">Print progress report</button>
+        <button class="btn btn-secondary" type="button" id="clutchDemo">Load example learners</button>
+      </div>
+      <p id="clutchStatus" class="status" role="status" aria-live="polite"></p>
+    </section>
 
-    <section class="card faq">
-      <h2>Why Independent Driving Instructors Use Clutch</h2>
-      <details open><summary>Does Clutch require a $29/month subscription?</summary><p>No. Clutch runs 100% client-side in your browser using LocalStorage, so there are zero server fees, no account sign-up, and full data privacy on your own device.</p></details>
-      <details><summary>How do I move my student roster to another laptop or phone?</summary><p>Click <strong>Export Backup (JSON)</strong> at the top of the page and import that file on your other device anytime.</p></details>
+    <section class="sec prose" aria-labelledby="faq-t">
+      <h2 id="faq-t">Questions instructors ask</h2>
+      <h3>Is there a monthly fee?</h3>
+      <p>No. Clutch runs in your browser and saves to local storage, so there is no account and no server.</p>
+      <h3>How do I move my learners to another phone or laptop?</h3>
+      <p>Press Export backup, then open Clutch on the other device and use Import backup with that file.</p>
     </section>
 
     <script>
@@ -280,20 +288,20 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
       }} else {{
         list.replaceChildren(...state.students.map(s => {{
           const pct = Math.round((s.skills.filter(Boolean).length / SKILLS.length) * 100);
-          const box = el("div", {{ class: "learner", style: "border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:12px;background:var(--surface-2)" }});
-          const top = el("div", {{ style: "display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center" }});
+          const box = el("div", {{ class: "learner" }});
+          const top = el("div", {{ class: "learner__top" }});
           const who = el("div");
           who.append(el("strong", null, s.name), " ",
-            el("span", {{ class: "muted" }}, "(" + (s.phone || "No phone") + " • $" + s.rate + "/hr • Test: " + s.testDate + ")"));
+            el("span", {{ class: "learner__meta" }}, (s.phone || "No phone") + " · $" + s.rate + " an hour · Test: " + s.testDate));
           const right = el("div");
-          const rm = el("button", {{ type: "button", class: "btn danger btn-sm no-print" }}, "Remove");
+          const rm = el("button", {{ type: "button", class: "btn btn-danger no-print" }}, "Remove");
           rm.addEventListener("click", () => removeStudent(s.id));
-          right.append(el("span", {{ class: "badge green" }}, pct + "% Ready"), " ", rm);
+          right.append(el("span", {{ class: "learner__meta" }}, "Ready: " + pct + "% "), rm);
           top.append(who, right);
-          const skills = el("div", {{ style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:10px" }});
+          const skills = el("div", {{ class: "chips" }});
           SKILLS.forEach((label, i) => {{
-            const b = el("button", {{ type: "button", class: "btn btn-sm " + (s.skills[i] ? "green" : "secondary"), "aria-pressed": String(s.skills[i]) }},
-              (s.skills[i] ? "✓ " : "") + label);
+            const b = el("button", {{ type: "button", class: "chip", "aria-pressed": String(s.skills[i]) }},
+              (s.skills[i] ? "Learned: " : "") + label);
             b.addEventListener("click", () => toggleSkill(s.id, i));
             skills.append(b);
           }});
@@ -312,12 +320,12 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
         tbody.replaceChildren(...sorted.map(l => {{
           const st = state.students.find(x => x.id === l.studentId);
           const tr = el("tr");
-          const del = el("button", {{ type: "button", class: "btn danger btn-sm" }}, "Delete");
+          const del = el("button", {{ type: "button", class: "btn btn-danger" }}, "Delete");
           del.addEventListener("click", () => removeLesson(l.id));
           const act = el("td", {{ class: "no-print" }});
           act.append(del);
           tr.append(el("td", null, (l.dt || "").replace("T", " ")), el("td", null, st ? st.name : "Unknown"),
-            el("td", null, l.hours + "h"), el("td", null, l.topic), el("td", null, "$" + Number(l.fee).toLocaleString()), act);
+            el("td", null, l.hours + "h"), el("td", null, l.topic), el("td", {{ class: "num" }}, "$" + Number(l.fee).toLocaleString()), act);
           return tr;
         }}));
       }}
@@ -334,88 +342,86 @@ def build_clutch_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]
     }})();
     </script>
     """
-    ld = {
-        "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "Clutch Driving Instructor Manager",
-        "applicationCategory": "BusinessApplication",
-        "operatingSystem": "Web Browser",
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-    }
-    return rel, render_page(cfg, rel, title, desc, body, market["updated_date"], json_ld=ld)
+    bp = base_path(cfg)
+    return rel, render_page(cfg, rel, title, desc, body, kind="app", app={"name": "Clutch Driving Instructor Manager", "category": "BusinessApplication"},
+                            related=RELATED_APPS(bp, rel))
 
 
 def build_property_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]:
     rel = "apps/commercial-nnn-analyzer.html"
-    title = "PropYield Pro — Commercial NNN vs Residential Rental Cash Flow Analyzer"
+    icon_ok, icon_warn = ICON_OK, ICON_WARN
+    title = "PropYield rental vs NNN lease cash flow tool"
     desc = (
-        "Compare leveraged residential rental cash flow (with mortgage, 1% maintenance & 8% management fees) "
-        "against outright Commercial NNN leases and 10-year property appreciation."
+        "Compare a mortgaged rental (mortgage, upkeep and management) with a triple-net (NNN) lease bought outright, "
+        "and see both values after the years you choose. Before income tax."
     )
     body = f"""
-    <section class="hero">
-      <span class="badge warn">Real Estate Cash Flow &amp; NNN Lease Engine</span>
-      <h1>PropYield Pro — Commercial NNN vs Residential Rental Analyzer</h1>
-      <p class="muted">Most beginner landlords buy an average residential home and accidentally end up with negative monthly cash flow after 1% maintenance and 8% management fees. Compare side-by-side against a tenant-maintained Commercial NNN unit.</p>
-      <button class="btn secondary btn-sm no-print" type="button" onclick="window.print()">Print Investor Report (PDF)</button>
-    </section>
-
+    <header class="page-head">
+      <h1>Compare a mortgaged rental with a triple-net lease</h1>
+      <p class="lead">Enter the price, loan and rent for each option. A rental with a mortgage often loses money each month once upkeep and management are paid; a triple-net (NNN) tenant pays those costs instead. Results are before income tax.</p>
+    </header>
     <div class="grid-2">
-      <section class="card">
-        <h2>Residential Rental Inputs</h2>
-        <label>Property Purchase Price ($)<input id="pPrice" type="number" value="370000" step="5000" oninput="calcProp()"></label>
-        <label>Down Payment (%)<input id="pDown" type="number" value="20" step="1" oninput="calcProp()"></label>
-        <label>30-Yr Mortgage Interest Rate (%)<input id="pRate" type="number" value="7.0" step="0.1" oninput="calcProp()"></label>
-        <label>Monthly Gross Rent ($)<input id="pRent" type="number" value="2289" step="50" oninput="calcProp()"></label>
-        <label>Annual Maintenance (% of value) + Management (% of rent)<div style="display:flex;gap:8px"><input id="pMaint" type="number" value="1.0" step="0.1" oninput="calcProp()"><input id="pMgmt" type="number" value="8.0" step="0.5" oninput="calcProp()"></div></label>
+      <section class="panel" aria-labelledby="res-in">
+        <h2 id="res-in">Rental with a mortgage</h2>
+        <div class="app-form">
+          <div class="field"><label for="pPrice">Price (USD)</label><input id="pPrice" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="370000" oninput="calcProp()"></div>
+          <div class="field"><label for="pDown">Down payment (%)</label><input id="pDown" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="20" oninput="calcProp()"></div>
+          <div class="field"><label for="pRate">30-year mortgage rate (%)</label><input id="pRate" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="7.0" oninput="calcProp()"></div>
+          <div class="field"><label for="pRent">Rent per month (USD)</label><input id="pRent" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="2289" oninput="calcProp()"></div>
+          <div class="field"><label for="pMaint">Upkeep per year (% of price)</label><input id="pMaint" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="1.0" oninput="calcProp()"></div>
+          <div class="field"><label for="pMgmt">Management (% of rent)</label><input id="pMgmt" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="8.0" oninput="calcProp()"></div>
+        </div>
       </section>
-
-      <section class="card">
-        <h2>Commercial NNN Unit Inputs</h2>
-        <label>Commercial Unit Cash Purchase Price ($)<input id="cPrice" type="number" value="200000" step="5000" oninput="calcProp()"></label>
-        <label>Monthly NNN Rent ($ — Tenant pays repairs/maintenance)<input id="cRent" type="number" value="1850" step="50" oninput="calcProp()"></label>
-        <label>Annual Property Appreciation Assumption (%)<input id="pApprec" type="number" value="4.5" step="0.1" oninput="calcProp()"></label>
-        <label>Holding Horizon (Years)<input id="pYears" type="number" value="10" min="1" max="30" oninput="calcProp()"></label>
-        <div id="propAlert" class="alert"></div>
+      <section class="panel" aria-labelledby="nnn-in">
+        <h2 id="nnn-in">NNN lease bought with cash</h2>
+        <div class="app-form">
+          <div class="field"><label for="cPrice">Price (USD)</label><input id="cPrice" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="200000" oninput="calcProp()"></div>
+          <div class="field"><label for="cRent">Rent per month (USD, tenant pays upkeep)</label><input id="cRent" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="1850" oninput="calcProp()"></div>
+          <div class="field"><label for="pApprec">Value growth per year (%)</label><input id="pApprec" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="4.5" oninput="calcProp()"></div>
+          <div class="field"><label for="pYears">Years held</label><input id="pYears" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="10" oninput="calcProp()"></div>
+        </div>
       </section>
     </div>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Residential Mortgage / Mo</div><div class="kpi-val" id="oMort">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Residential Net Cash Flow / Mo</div><div class="kpi-val" id="oResNet">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Commercial NNN Net / Mo</div><div class="kpi-val pos" id="oCommNet">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Commercial Cap Rate (Yield)</div><div class="kpi-val acc" id="oCap">0%</div></div>
-      <div class="kpi"><div class="kpi-label">Residential Value in N Yrs</div><div class="kpi-val" id="oResVal">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Commercial Value in N Yrs</div><div class="kpi-val pos" id="oCommVal">$0</div></div>
+    <div id="propAlert" class="note" role="status"></div>
+    <div class="kpi-grid" role="list">
+      <div class="kpi" role="listitem"><span class="kpi-label">Mortgage per month</span><span class="kpi-val" id="oMort">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Rental net per month</span><span class="kpi-val" id="oResNet">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">NNN net per month</span><span class="kpi-val" id="oCommNet">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">NNN cap rate</span><span class="kpi-val" id="oCap">0%</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Rental value later</span><span class="kpi-val" id="oResVal">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">NNN value later</span><span class="kpi-val" id="oCommVal">$0</span></div>
     </div>
-
-    {render_ad_slot(cfg, "property-mid")}
-
-    <section class="card">
-      <h2>Side-by-Side Breakdown</h2>
-      <table>
-        <thead><tr><th>Metric</th><th>Residential (Mortgaged)</th><th>Commercial NNN (Outright)</th></tr></thead>
-        <tbody id="propTable"></tbody>
-      </table>
+    <section class="sec" aria-labelledby="sbs-t">
+      <h2 id="sbs-t">Side by side</h2>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="Side by side">
+        <table>
+          <caption>Rental vs NNN lease</caption>
+          <thead><tr><th scope="col">Item</th><th scope="col" class="num">Rental</th><th scope="col" class="num">NNN lease</th></tr></thead>
+          <tbody id="propTable"></tbody>
+        </table>
+      </div>
+      <div class="actions no-print"><button class="btn btn-secondary" type="button" onclick="window.print()">Print this comparison</button></div>
     </section>
+    <p class="source-note">Default values are example assumptions: a 7.0% mortgage, rent of $2,289 a month and 4.5% yearly growth. Vacancies, insurance and income tax are not included.</p>
 
     <script>
     function fmt(n) {{
       const sign = n < 0 ? "-" : "";
       return sign + "$" + Math.abs(Math.round(n)).toLocaleString();
     }}
+    function val(id) {{ return Number(String(document.getElementById(id).value).replace(/[^0-9.]/g, "")) || 0; }}
     function calcProp() {{
-      const price = Number(document.getElementById("pPrice").value) || 0;
-      const downPct = Number(document.getElementById("pDown").value) || 0;
-      const rate = Number(document.getElementById("pRate").value) || 0;
-      const rent = Number(document.getElementById("pRent").value) || 0;
-      const maintPct = Number(document.getElementById("pMaint").value) || 0;
-      const mgmtPct = Number(document.getElementById("pMgmt").value) || 0;
+      const price = val("pPrice");
+      const downPct = val("pDown");
+      const rate = val("pRate");
+      const rent = val("pRent");
+      const maintPct = val("pMaint");
+      const mgmtPct = val("pMgmt");
 
-      const cPrice = Number(document.getElementById("cPrice").value) || 1;
-      const cRent = Number(document.getElementById("cRent").value) || 0;
-      const apprec = Number(document.getElementById("pApprec").value) || 0;
-      const yrs = Number(document.getElementById("pYears").value) || 10;
+      const cPrice = val("cPrice") || 1;
+      const cRent = val("cRent");
+      const apprec = val("pApprec");
+      const yrs = val("pYears") || 10;
 
       const downAmt = price * (downPct / 100);
       const loan = Math.max(0, price - downAmt);
@@ -434,7 +440,6 @@ def build_property_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, st
       document.getElementById("oMort").textContent = fmt(mort);
       const resEl = document.getElementById("oResNet");
       resEl.textContent = fmt(resNet);
-      resEl.className = "kpi-val " + (resNet >= 0 ? "pos" : "neg");
       document.getElementById("oCommNet").textContent = fmt(commNet);
       document.getElementById("oCap").textContent = capRate.toFixed(2) + "%";
       document.getElementById("oResVal").textContent = fmt(resFuture);
@@ -442,115 +447,106 @@ def build_property_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, st
 
       const alertEl = document.getElementById("propAlert");
       if (resNet < 0) {{
-        alertEl.className = "alert danger";
-        alertEl.innerHTML = `<strong>Negative Cash Flow Warning:</strong> This residential rental loses <strong>${{fmt(resNet)}}/month</strong> before vacancies or major capex, whereas the NNN commercial unit nets <strong>+${{fmt(commNet)}}/month</strong> (${{capRate.toFixed(1)}}% annual yield).`;
+        alertEl.className = "note note--warn";
+        alertEl.innerHTML = `{icon_warn}<p>Warning: this rental loses ${{fmt(-resNet)}} a month before vacancies and repairs. The NNN lease brings in ${{fmt(commNet)}} a month (${{capRate.toFixed(1)}}% a year).</p>`;
       }} else {{
-        alertEl.className = "alert success";
-        alertEl.innerHTML = `<strong>Positive Cash Flow:</strong> Residential nets <strong>+${{fmt(resNet)}}/mo</strong>. Commercial NNN nets <strong>+${{fmt(commNet)}}/mo</strong> with zero landlord maintenance overhead.`;
+        alertEl.className = "note note--ok";
+        alertEl.innerHTML = `{icon_ok}<p>Done: this rental keeps ${{fmt(resNet)}} a month. The NNN lease brings in ${{fmt(commNet)}} a month and the tenant pays upkeep.</p>`;
       }}
 
       document.getElementById("propTable").innerHTML = `
-        <tr><td>Upfront Cash Required</td><td>${{fmt(downAmt)}}</td><td>${{fmt(cPrice)}}</td></tr>
-        <tr><td>Monthly Gross Rent</td><td>${{fmt(rent)}}</td><td>${{fmt(cRent)}}</td></tr>
-        <tr><td>Monthly Mortgage Payment</td><td>-${{fmt(mort)}}</td><td>$0</td></tr>
-        <tr><td>Maintenance &amp; Management / Mo</td><td>-${{fmt(maintMo + mgmtMo)}}</td><td>$0 (Tenant NNN)</td></tr>
-        <tr><td><strong>Net Monthly Passive Cash Flow</strong></td><td><strong>${{fmt(resNet)}}</strong></td><td><strong>${{fmt(commNet)}}</strong></td></tr>
-        <tr><td>Projected Value After ${{yrs}} Years (${{apprec}}%/yr)</td><td>${{fmt(resFuture)}}</td><td>${{fmt(commFuture)}}</td></tr>
+        <tr><th scope="row">Cash up front</th><td class="num">${{fmt(downAmt)}}</td><td class="num">${{fmt(cPrice)}}</td></tr>
+        <tr><th scope="row">Rent per month</th><td class="num">${{fmt(rent)}}</td><td class="num">${{fmt(cRent)}}</td></tr>
+        <tr><th scope="row">Mortgage per month</th><td class="num">${{fmt(-mort)}}</td><td class="num">$0</td></tr>
+        <tr><th scope="row">Upkeep and management</th><td class="num">${{fmt(-(maintMo + mgmtMo))}}</td><td class="num">$0</td></tr>
+        <tr><th scope="row">Net per month</th><td class="num">${{fmt(resNet)}}</td><td class="num">${{fmt(commNet)}}</td></tr>
+        <tr><th scope="row">Value after ${{yrs}} years</th><td class="num">${{fmt(resFuture)}}</td><td class="num">${{fmt(commFuture)}}</td></tr>
       `;
     }}
     calcProp();
     </script>
     """
-    ld = {
-        "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "PropYield Pro Commercial NNN Analyzer",
-        "applicationCategory": "FinanceApplication",
-        "operatingSystem": "Web Browser",
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-    }
-    return rel, render_page(cfg, rel, title, desc, body, market["updated_date"], json_ld=ld)
+    bp = base_path(cfg)
+    return rel, render_page(cfg, rel, title, desc, body, kind="app", app={"name": "PropYield Commercial NNN Analyzer", "category": "FinanceApplication"},
+                            related=RELATED_APPS(bp, rel))
 
 
 def build_passive_income_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]:
     rel = "apps/passive-income-planner.html"
-    title = "DiviFlow — HYSA & Dividend ETF $100/Week Passive Income Goal Planner"
+    title = "DiviFlow savings and dividend income planner"
     desc = (
-        "Calculate exact capital needed for $100/week to $1,000/day passive income using High-Yield Savings (4.2% APY) "
-        "vs Global Dividend ETFs (2.97%+), with live USD/GBP/EUR/KRW conversion and FDIC/FSCS checks."
+        "Find the savings balance or dividend portfolio for a weekly income goal, then see how monthly investing "
+        "and reinvested dividends grow it. Shows USD, GBP, EUR or KRW."
     )
+    icon_ok, icon_warn = ICON_OK, ICON_WARN
+    fx_label = (f"Currency conversion uses European Central Bank reference rates for {market['fx_date']}."
+                if is_live(market) else "Currency conversion uses example rates, not today's rates.")
     fx_json = json.dumps(market["fx_rates"])
     body = f"""
-    <section class="hero">
-      <span class="badge">Live ECB/Frankfurter FX ({market['fx_date']}) • HYSA + Dividend ETF</span>
-      <h1>DiviFlow — Passive Income &amp; DRIP Goal Planner</h1>
-      <p class="muted">Compare how much capital you need in a High-Yield Savings Account (4.2% APY) vs a Dividend ETF (e.g., Vanguard FTSE All-World at 2.97% yield), and simulate monthly DRIP compounding in USD, GBP, EUR, or KRW.</p>
-    </section>
-
+    <header class="page-head">
+      <h1>Plan a weekly income from savings or dividends</h1>
+      <p class="lead">Enter a weekly income goal to see the savings balance or dividend portfolio it takes, then see how investing each month and reinvesting dividends grows a portfolio. Results are before tax.</p>
+    </header>
     <div class="grid-2">
-      <section class="card">
-        <h2>1. Target Passive Income Reverse Calculator</h2>
-        <label>Display Currency
-          <select id="dCur" onchange="calcDivi()">
-            <option value="USD">USD ($)</option>
-            <option value="GBP">GBP (£)</option>
-            <option value="EUR">EUR (€)</option>
-            <option value="KRW">KRW (₩)</option>
-          </select>
-        </label>
-        <label>Target Weekly Passive Income (in USD equivalent)<input id="dWeekly" type="number" value="100" step="25" oninput="calcDivi()"></label>
-        <label>High-Yield Savings APY (%)<input id="dHysa" type="number" value="4.20" step="0.1" oninput="calcDivi()"></label>
-        <label>Dividend ETF Yield (%)<input id="dYield" type="number" value="2.97" step="0.1" oninput="calcDivi()"></label>
-        <div id="fdicAlert" class="alert"></div>
+      <section class="panel" aria-labelledby="goal-t">
+        <h2 id="goal-t">Income goal</h2>
+        <div class="app-form">
+          <div class="field"><label for="dWeekly">Weekly income goal (USD)</label><input id="dWeekly" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="100" oninput="calcDivi()">
+            <div class="chips">
+              <button type="button" class="chip" onclick="setWeekly(100)">$100</button>
+              <button type="button" class="chip" onclick="setWeekly(250)">$250</button>
+              <button type="button" class="chip" onclick="setWeekly(500)">$500</button>
+              <button type="button" class="chip" onclick="setWeekly(1000)">$1,000</button>
+            </div></div>
+          <div class="field"><label for="dHysa">Savings APY (%)</label><input id="dHysa" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="4.20" oninput="calcDivi()"></div>
+          <div class="field"><label for="dYield">Dividend yield (%)</label><input id="dYield" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="2.97" oninput="calcDivi()"></div>
+          <div class="field"><label for="dCur">Show amounts in</label>
+            <select id="dCur" onchange="calcDivi()">
+              <option value="USD">USD ($)</option>
+              <option value="GBP">GBP (£)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="KRW">KRW (₩)</option>
+            </select></div>
+        </div>
       </section>
-
-      <section class="card">
-        <h2>2. Monthly DRIP Compounding Simulator</h2>
-        <label>Starting Investment (USD)<input id="dInit" type="number" value="10000" step="1000" oninput="calcDivi()"></label>
-        <label>Monthly Auto-Invest Contribution (USD)<input id="dMonthly" type="number" value="500" step="50" oninput="calcDivi()"></label>
-        <label>Expected Price Growth (%/yr, excluding dividend)<input id="dGrowth" type="number" value="4.5" step="0.5" oninput="calcDivi()"></label>
-        <label>Investment Horizon (Years)<input id="dYears" type="number" value="15" min="1" max="40" oninput="calcDivi()"></label>
+      <section class="panel" aria-labelledby="drip-t">
+        <h2 id="drip-t">Monthly investing</h2>
+        <div class="app-form">
+          <div class="field"><label for="dInit">Starting amount (USD)</label><input id="dInit" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="10000" oninput="calcDivi()"></div>
+          <div class="field"><label for="dMonthly">Added each month (USD)</label><input id="dMonthly" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="500" oninput="calcDivi()"></div>
+          <div class="field"><label for="dGrowth">Price growth per year (%)</label><input id="dGrowth" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="4.5" oninput="calcDivi()"></div>
+          <div class="field"><label for="dYears">Years</label><input id="dYears" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="15" oninput="calcDivi()"></div>
+        </div>
       </section>
     </div>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">HYSA Capital Needed</div><div class="kpi-val acc" id="kHysaCap">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Dividend ETF Capital Needed</div><div class="kpi-val" id="kDivCap">$0</div></div>
-      <div class="kpi"><div class="kpi-label">1-Yr Extra vs 0.38% Bank</div><div class="kpi-val pos" id="kExtra">$0</div></div>
-      <div class="kpi"><div class="kpi-label">DRIP Portfolio After N Yrs</div><div class="kpi-val pos" id="kDripBal">$0</div></div>
-      <div class="kpi"><div class="kpi-label">Future Weekly Dividend</div><div class="kpi-val pos" id="kDripWk">$0</div></div>
+    <div id="fdicAlert" class="note" role="status"></div>
+    <div class="kpi-grid" role="list">
+      <div class="kpi" role="listitem"><span class="kpi-label">Savings balance needed</span><span class="kpi-val" id="kHysaCap">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Dividend portfolio needed</span><span class="kpi-val" id="kDivCap">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Extra interest vs 0.38%</span><span class="kpi-val" id="kExtra">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Portfolio at the end</span><span class="kpi-val" id="kDripBal">$0</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Weekly dividend at the end</span><span class="kpi-val" id="kDripWk">$0</span></div>
     </div>
-
-    {render_ad_slot(cfg, "diviflow-mid")}
-
-    <section class="card">
-      <h2>Quick Benchmark Scenarios</h2>
-      <div class="pill-list">
-        <button class="btn secondary btn-sm" onclick="setWeekly(100)">$100/week ($5,200/yr)</button>
-        <button class="btn secondary btn-sm" onclick="setWeekly(250)">$250/week ($13,000/yr)</button>
-        <button class="btn secondary btn-sm" onclick="setWeekly(500)">$500/week ($26,000/yr)</button>
-        <button class="btn secondary btn-sm" onclick="setWeekly(1000)">$1,000/week ($52,000/yr)</button>
-        <button class="btn secondary btn-sm" onclick="setWeekly(7000)">$1,000/day ($365,000/yr)</button>
-      </div>
-    </section>
+    <p class="source-note">{fx_label} APY, yield and growth are example assumptions you can change.</p>
 
     <script>
     const FX = {fx_json};
     const SYM = {{ USD: "$", GBP: "£", EUR: "€", KRW: "₩" }};
-    function setWeekly(w) {{ document.getElementById("dWeekly").value = w; calcDivi(); }}
+    function setWeekly(w) {{ const i = document.getElementById("dWeekly"); i.value = w; calcDivi(); i.focus(); }}
+    function val(id) {{ return Number(String(document.getElementById(id).value).replace(/[^0-9.]/g, "")) || 0; }}
     function fmtC(usdVal, cur) {{
       const val = usdVal * (FX[cur] || 1);
       return SYM[cur] + Math.round(val).toLocaleString();
     }}
     function calcDivi() {{
       const cur = document.getElementById("dCur").value;
-      const wk = Number(document.getElementById("dWeekly").value) || 0;
-      const hysa = Number(document.getElementById("dHysa").value) || 0.01;
-      const dy = Number(document.getElementById("dYield").value) || 0.01;
-      const init = Number(document.getElementById("dInit").value) || 0;
-      const mo = Number(document.getElementById("dMonthly").value) || 0;
-      const growth = Number(document.getElementById("dGrowth").value) || 0;
-      const yrs = Number(document.getElementById("dYears").value) || 10;
+      const wk = val("dWeekly");
+      const hysa = val("dHysa") || 0.01;
+      const dy = val("dYield") || 0.01;
+      const init = val("dInit");
+      const mo = val("dMonthly");
+      const growth = val("dGrowth");
+      const yrs = val("dYears") || 10;
 
       const annual = wk * 52;
       const hysaCap = annual / (hysa / 100);
@@ -570,33 +566,27 @@ def build_passive_income_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[s
 
       const al = document.getElementById("fdicAlert");
       if (hysaCap > 250000) {{
-        al.className = "alert danger";
-        al.innerHTML = `<strong>Deposit Protection Note:</strong> Required HYSA capital (${{fmtC(hysaCap, cur)}}) exceeds the US FDIC $250,000 per-bank limit (UK FSCS: £120,000). Split deposits across multiple insured institutions.`;
+        al.className = "note note--warn";
+        al.innerHTML = `{icon_warn}<p>Warning: the savings balance (${{fmtC(hysaCap, cur)}}) is above the FDIC limit of $250,000 per bank (UK FSCS: £120,000). Split it across insured banks.</p>`;
       }} else {{
-        al.className = "alert success";
-        al.innerHTML = `<strong>Protected Range:</strong> Required HYSA capital (${{fmtC(hysaCap, cur)}}) fits within the standard US FDIC $250,000 deposit insurance limit.`;
+        al.className = "note note--ok";
+        al.innerHTML = `{icon_ok}<p>Done: the savings balance (${{fmtC(hysaCap, cur)}}) fits within the FDIC limit of $250,000 per bank.</p>`;
       }}
     }}
     calcDivi();
     </script>
     """
-    ld = {
-        "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "DiviFlow Passive Income Planner",
-        "applicationCategory": "FinanceApplication",
-        "operatingSystem": "Web Browser",
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-    }
-    return rel, render_page(cfg, rel, title, desc, body, market["updated_date"], json_ld=ld)
+    bp = base_path(cfg)
+    return rel, render_page(cfg, rel, title, desc, body, kind="app", app={"name": "DiviFlow Passive Income Planner", "category": "FinanceApplication"},
+                            related=RELATED_APPS(bp, rel))
 
 
 def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str]:
     rel = "apps/public-domain-pod-studio.html"
-    title = "PD-POD Studio — Copyright-Safe Public Domain POD Slogan, SVG Mockup & Margin Tool"
+    title = "PD-POD Studio public-domain print maker"
     desc = (
-        "Build copyright-safe Print-on-Demand t-shirts & posters using verified Public Domain characters "
-        "(Sherlock Holmes, Alice, Dracula, Steamboat Willie, Popeye 1929). Live SVG mockup download + Gelato/Etsy margin calculator."
+        "Pick a public-domain work such as Sherlock Holmes, Alice or Dracula, write a slogan, download a print-ready "
+        "SVG and check the margin per order. Status notes are not legal advice."
     )
     catalog_json = json.dumps(
         [
@@ -617,56 +607,54 @@ def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, 
         ensure_ascii=False,
     )
     body = f"""
-    <section class="hero">
-      <span class="badge green">Copyright-Safe Public Domain POD Generator</span>
-      <h1>PD-POD Studio — Public Domain Slogan, SVG Print &amp; Margin Engine</h1>
-      <p class="muted">Avoid copyright strikes from trademarked superheroes. Pick a verified Public Domain literary/classic character, customize a print-ready typography SVG for Gelato/Etsy, copy 13 SEO tags, and verify your 30% profit margin.</p>
-    </section>
-
+    <header class="page-head">
+      <h1>Make a print file from a public-domain work</h1>
+      <p class="lead">Pick a work, write a slogan and download a print-ready SVG for a shirt or poster. Each work shows what is safe to use and what is still protected (not legal advice).</p>
+    </header>
     <div class="grid-2">
-      <section class="card">
-        <h2>1. Choose Public Domain Character &amp; Slogan</h2>
-        <label>Public Domain Asset<select id="pdSelect" onchange="onSelectPD()"></select></label>
-        <label>Slogan Preset<select id="pdSloganSel" onchange="syncSlogan()"></select></label>
-        <label>Custom Print Headline<input id="pdCustom" oninput="renderSVG()"></label>
-        <label>Shirt / Poster Background Color
-          <select id="pdBg" onchange="renderSVG()">
-            <option value="#111111">Classic Black (#111111)</option>
-            <option value="#1e293b">Vintage Navy (#1e293b)</option>
-            <option value="#f8fafc">Off-White Cream (#f8fafc)</option>
-            <option value="#14532d">Forest Green (#14532d)</option>
-          </select>
-        </label>
-        <div id="pdSafety" class="alert"></div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
-          <button class="btn green" type="button" onclick="downloadSVG()">Download Print-Ready SVG</button>
-          <button class="btn secondary" type="button" onclick="copyTags()">Copy Etsy SEO Tags</button>
+      <section class="panel" aria-labelledby="pick-t">
+        <h2 id="pick-t">Work and slogan</h2>
+        <div class="app-form">
+          <div class="field"><label for="pdSelect">Public-domain work</label><select id="pdSelect" onchange="onSelectPD()"></select></div>
+          <div class="field"><label for="pdSloganSel">Slogan idea</label><select id="pdSloganSel" onchange="syncSlogan()"></select></div>
+          <div class="field"><label for="pdCustom">Your headline</label><input id="pdCustom" autocomplete="off" oninput="renderSVG()"></div>
+          <div class="field"><label for="pdBg">Background color</label>
+            <select id="pdBg" onchange="renderSVG()">
+              <option value="#111111">Black</option>
+              <option value="#1e293b">Navy</option>
+              <option value="#f8fafc">Off-white</option>
+              <option value="#14532d">Forest green</option>
+            </select></div>
+        </div>
+        <div id="pdSafety"></div>
+        <div class="actions">
+          <button class="btn btn-primary" type="button" onclick="downloadSVG()">Download SVG</button>
+          <button class="btn btn-secondary" type="button" onclick="copyTags()">Copy search tags</button>
         </div>
       </section>
-
-      <section class="card">
-        <h2>2. Live Print Mockup Preview</h2>
-        <div id="svgWrap" style="display:flex;justify-content:center;padding:12px;background:var(--surface-2);border-radius:12px;border:1px solid var(--border)"></div>
-        <p class="muted" style="margin-top:10px;font-size:0.84rem"><strong>Etsy SEO Tags:</strong> <span id="tagPreview"></span></p>
+      <section class="panel" aria-labelledby="prev-t">
+        <h2 id="prev-t">Preview</h2>
+        <div id="svgWrap" class="svg-wrap"></div>
+        <p class="muted">Search tags: <span id="tagPreview"></span></p>
       </section>
     </div>
-
-    {render_ad_slot(cfg, "pod-mid")}
-
-    <section class="card">
-      <h2>3. Gelato / Etsy Profit Margin &amp; $100/Week Target Calculator</h2>
-      <div class="grid">
-        <label>Retail Price ($)<input id="podPrice" type="number" value="24" step="1" oninput="calcPod()"></label>
-        <label>Fulfillment + Shipping Cost ($)<input id="podCost" type="number" value="13.50" step="0.5" oninput="calcPod()"></label>
-        <label>Marketplace Fees (% — Etsy ~13.5%)<input id="podFee" type="number" value="13.5" step="0.5" oninput="calcPod()"></label>
-        <label>Target Weekly Profit ($)<input id="podTarget" type="number" value="100" step="25" oninput="calcPod()"></label>
+    <section class="sec" aria-labelledby="mg-t">
+      <h2 id="mg-t">Margin per order</h2>
+      <div class="grid-2">
+        <div class="app-form">
+          <div class="field"><label for="podPrice">Retail price (USD)</label><input id="podPrice" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="24" oninput="calcPod()"></div>
+          <div class="field"><label for="podCost">Printing and shipping (USD)</label><input id="podCost" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="13.50" oninput="calcPod()"></div>
+          <div class="field"><label for="podFee">Marketplace fees (%)</label><input id="podFee" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" value="13.5" oninput="calcPod()"></div>
+          <div class="field"><label for="podTarget">Weekly profit goal (USD)</label><input id="podTarget" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" value="100" oninput="calcPod()"></div>
+        </div>
+        <div class="kpi-grid" role="list">
+          <div class="kpi" role="listitem"><span class="kpi-label">Profit per order</span><span class="kpi-val" id="oPodProf">$0</span></div>
+          <div class="kpi" role="listitem"><span class="kpi-label">Margin</span><span class="kpi-val" id="oPodMarg">0%</span></div>
+          <div class="kpi" role="listitem"><span class="kpi-label">Orders a week</span><span class="kpi-val" id="oPodOrders">0</span></div>
+          <div class="kpi" role="listitem"><span class="kpi-label">Profit a year</span><span class="kpi-val" id="oPodAnn">$0</span></div>
+        </div>
       </div>
-      <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">Net Profit / Order</div><div class="kpi-val pos" id="oPodProf">$0</div></div>
-        <div class="kpi"><div class="kpi-label">Net Margin (%)</div><div class="kpi-val acc" id="oPodMarg">0%</div></div>
-        <div class="kpi"><div class="kpi-label">Orders Needed / Week</div><div class="kpi-val" id="oPodOrders">0</div></div>
-        <div class="kpi"><div class="kpi-label">Annualized Profit</div><div class="kpi-val pos" id="oPodAnn">$0</div></div>
-      </div>
+      <p class="source-note">Default price, costs and 13.5% fees are example assumptions. Check your print partner and marketplace for current fees.</p>
     </section>
 
     <script>
@@ -681,7 +669,10 @@ def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, 
       const slSel = document.getElementById("pdSloganSel");
       slSel.innerHTML = currentItem.slogans.map(s => `<option value="${{s.replace(/"/g, '&quot;')}}">${{s}}</option>`).join("");
       document.getElementById("pdCustom").value = currentItem.slogans[0];
-      document.getElementById("pdSafety").innerHTML = `<strong>Safe Scope:</strong> ${{currentItem.safe_scope}}<br><strong>Legal Caution:</strong> ${{currentItem.caution}}`;
+      const ok = document.createElement("div"), warn = document.createElement("div");
+      ok.className = "note note--ok"; ok.innerHTML = `{ICON_OK}<p></p>`; ok.querySelector("p").textContent = "Done: " + currentItem.safe_scope;
+      warn.className = "note note--warn"; warn.innerHTML = `{ICON_WARN}<p></p>`; warn.querySelector("p").textContent = "Warning: " + currentItem.caution;
+      document.getElementById("pdSafety").replaceChildren(ok, warn);
       document.getElementById("tagPreview").textContent = currentItem.tags.join(", ");
       renderSVG();
     }}
@@ -729,14 +720,15 @@ def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, 
     }}
 
     function copyTags() {{
-      navigator.clipboard.writeText(currentItem.tags.join(", ")).then(() => alert("Copied Etsy SEO tags!"));
+      window.wsCopy(currentItem.tags.join(", "));
     }}
 
+    function val(id) {{ return Number(String(document.getElementById(id).value).replace(/[^0-9.]/g, "")) || 0; }}
     function calcPod() {{
-      const price = Number(document.getElementById("podPrice").value) || 0;
-      const cost = Number(document.getElementById("podCost").value) || 0;
-      const feePct = Number(document.getElementById("podFee").value) || 0;
-      const target = Number(document.getElementById("podTarget").value) || 0;
+      const price = val("podPrice");
+      const cost = val("podCost");
+      const feePct = val("podFee");
+      const target = val("podTarget");
       const net = price - cost - (price * feePct / 100);
       const margin = price > 0 ? (net / price) * 100 : 0;
       const orders = net > 0 ? Math.ceil(target / net) : 0;
@@ -750,15 +742,9 @@ def build_pod_studio_app(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, 
     calcPod();
     </script>
     """
-    ld = {
-        "@context": "https://schema.org",
-        "@type": "SoftwareApplication",
-        "name": "PD-POD Studio Public Domain Print Generator",
-        "applicationCategory": "DesignApplication",
-        "operatingSystem": "Web Browser",
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-    }
-    return rel, render_page(cfg, rel, title, desc, body, market["updated_date"], json_ld=ld)
+    bp = base_path(cfg)
+    return rel, render_page(cfg, rel, title, desc, body, kind="app", app={"name": "PD-POD Studio Public Domain Print Generator", "category": "DesignApplication"},
+                            related=RELATED_APPS(bp, rel))
 
 
 def build_all_micro_apps(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str]]:

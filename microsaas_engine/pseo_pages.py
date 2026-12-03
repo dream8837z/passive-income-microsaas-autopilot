@@ -1,4 +1,9 @@
-"""Programmatic SEO (pSEO) page generator for 104+ high-CPC USD passive income queries."""
+"""WealthStack calculator and guide pages (M-07, M-08, M-09, M-10).
+
+Five page families (hysa, dividend, property, saas, pod), one section hub per family plus the apps hub
+(plan 3.3 subnav, M-08), the home page and the legal pages. Copy follows plan 4.2-4.4: task-first H1,
+numbers with a source or an "example assumption" label, 'Live' only when the FX feed really was live.
+"""
 from __future__ import annotations
 
 import html
@@ -14,7 +19,14 @@ from .calculators import (
 )
 from .config import SiteConfig
 from .public_domain_db import PUBLIC_DOMAIN_CATALOG
-from .templates import render_ad_slot, render_page
+from .templates import base_path, esc, note, render_page, template_pack_html
+
+HERO_H1 = "See how much your savings, dividends, and rentals earn after tax"
+HYSA_TAX = 22.0       # example assumption: a common US federal bracket
+DIV_TAX = 15.0        # example assumption: qualified dividend rate for many US filers
+SAAS_CHURN = 4.0      # example assumption: monthly churn
+
+Page = tuple[str, str, str]
 
 
 def _usd(v: float) -> str:
@@ -27,466 +39,569 @@ def _usd2(v: float) -> str:
     return f"{sign}${abs(v):,.2f}"
 
 
-def build_hysa_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """24 High-CPC HYSA comparison pages ($5k..$250k x 4.0%..5.0% APY)."""
+def _num(v: float) -> str:
+    return f"{v:,.2f}".rstrip("0").rstrip(".") if v != int(v) else f"{int(v):,}"
+
+
+def is_live(market: dict[str, Any]) -> bool:
+    return market.get("fx_source") == "live_frankfurter_ecb_api"
+
+
+def fx_note(market: dict[str, Any]) -> str:
+    """M-07: 'Live' wording only with the live ECB feed; the fallback is labeled as example rates."""
+    if is_live(market):
+        return (f"Exchange rates: European Central Bank reference rates for {esc(market['fx_date'])}, "
+                'via the <a href="https://www.frankfurter.app/">Frankfurter open API</a>.')
+    return "Exchange rates: example values, not today's rates (the live feed was not used for this build)."
+
+
+def source_note(text_html: str) -> str:
+    return f'<p class="source-note">{text_html}</p>'
+
+
+def link_list(items: list[tuple[str, str]], label: str) -> str:
+    lis = "".join(f'<li><a href="{esc(u)}">{esc(t)}</a></li>' for t, u in items)
+    return f'<ul class="link-list" aria-label="{esc(label)}">{lis}</ul>'
+
+
+def table(caption: str, head: list[str], rows: list[list[str]], num_cols: tuple[int, ...] = ()) -> str:
+    th = "".join(f'<th scope="col"{" class=\"num\"" if i in num_cols else ""}>{esc(h)}</th>' for i, h in enumerate(head))
+    body = ""
+    for r in rows:
+        cells = f'<th scope="row">{r[0]}</th>' + "".join(
+            f'<td{" class=\"num\"" if i in num_cols else ""}>{c}</td>' for i, c in enumerate(r[1:], 1))
+        body += f"<tr>{cells}</tr>"
+    return (f'<div class="table-wrap" tabindex="0" role="region" aria-label="{esc(caption)}"><table>'
+            f"<caption>{esc(caption)}</caption><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>")
+
+
+def field(fid: str, label: str, key: str, value: str, mode: str, hint: str, err: str,
+          chips: list[tuple[str, str]] | None = None, max_v: str = "1e12", allow_zero: bool = False) -> str:
+    chip_html = ""
+    if chips:
+        chip_html = '<div class="chips">' + "".join(
+            f'<button type="button" class="chip" data-for="{fid}" data-set="{esc(v)}">{esc(t)}</button>' for t, v in chips
+        ) + "</div>"
+    zero = " data-allow-zero" if allow_zero else ""
+    return (
+        f'<div class="field"><label for="{fid}">{esc(label)}</label>'
+        f'<input id="{fid}" data-k="{key}" type="text" inputmode="{mode}" enterkeyhint="done" autocomplete="off" '
+        f'value="{esc(value)}" data-max="{max_v}"{zero} aria-describedby="{fid}-hint">'
+        f'<span class="hint" id="{fid}-hint">{esc(hint)}</span>'
+        f'<span class="err" id="{fid}-err" hidden>{esc(err)}</span>{chip_html}</div>'
+    )
+
+
+def calc_block(kind: str, section: str, fields_html: str, main_label: str, main_value: str,
+               rows: list[tuple[str, str]], caption: str) -> str:
+    rid = f"{kind}-res"
+    body_rows = "".join(f'<tr><th scope="row">{esc(a)}</th><td class="num">{esc(b)}</td></tr>' for a, b in rows)
+    return (
+        '<div class="calc-wrap">'
+        f'<form class="calc panel" data-calc="{kind}" data-section="{section}" data-main="{rid}-main" '
+        f'data-rows="{rid}-rows" data-live="{rid}-live" novalidate aria-label="Calculator">{fields_html}</form>'
+        f'<section class="result" aria-labelledby="{rid}-label">'
+        f'<p class="result__label" id="{rid}-label">{esc(main_label)}</p>'
+        f'<p class="result__main" id="{rid}-main">{esc(main_value)}</p>'
+        f'<div class="table-wrap" tabindex="0" role="region" aria-label="{esc(caption)}"><table>'
+        f'<caption>{esc(caption)}</caption><tbody id="{rid}-rows">{body_rows}</tbody></table></div>'
+        f'<p class="sr-only" aria-live="polite" id="{rid}-live"></p>'
+        "</section></div>"
+    )
+
+
+def head(h1: str, lead: str) -> str:
+    return f'<header class="page-head"><h1>{esc(h1)}</h1><p class="lead">{lead}</p></header>'
+
+
+# ---------------------------------------------------------------- HYSA
+
+
+def hysa_after_tax(amount: float, apy: float, tax: float) -> dict[str, float]:
+    gross = amount * apy / 100
+    net = gross * (1 - tax / 100)
+    bal5 = amount * (1 + (apy / 100) * (1 - tax / 100)) ** 5
+    return {"gross": gross, "net": net, "tax": gross - net, "monthly": net / 12, "bal5": bal5}
+
+
+def build_hysa_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
+    """24 savings interest pages ($5k..$250k x 4.0%..5.0% APY)."""
     amounts = [5_000, 10_000, 25_000, 50_000, 100_000, 250_000]
     apys = [4.0, 4.2, 4.5, 5.0]
-    gbp_rate = market["fx_rates"].get("GBP", 0.79)
-    krw_rate = market["fx_rates"].get("KRW", 1385.0)
-    pages: list[tuple[str, str, str]] = []
-
+    base = market["benchmarks"]["us_avg_savings_apy"]
+    bp = base_path(cfg)
+    pages: list[Page] = []
     for amt in amounts:
         amt_slug = f"{amt // 1000}k"
         for apy in apys:
             apy_slug = str(apy).replace(".", "_")
             rel = f"hysa/hysa-{amt_slug}-{apy_slug}-apy.html"
-            r1 = calc_hysa_comparison(amt, apy, 0.38, years=1)
-            r5 = calc_hysa_comparison(amt, apy, 0.38, years=5)
+            r1 = calc_hysa_comparison(amt, apy, base, years=1)
+            r5 = calc_hysa_comparison(amt, apy, base, years=5)
+            t = hysa_after_tax(amt, apy, HYSA_TAX)
             cap_100wk = calc_capital_for_income(5_200, apy)
-            fdic_note = (
-                "Fully within the standard US FDIC $250,000 per-depositor, per-bank limit."
-                if amt <= 250_000
-                else "Exceeds $250,000 FDIC limit — split across multiple insured banks."
+            title = f"{_usd(amt)} at {apy:.1f}% APY interest calculator"
+            desc = (f"Enter a balance, APY and tax rate to see interest after tax. {_usd(amt)} at {apy:.1f}% APY pays "
+                    f"{_usd2(r1['hysa_interest'])} a year before tax, versus {_usd2(r1['base_interest'])} at {base:.2f}%.")
+            fields = (
+                field("h-amt", "Balance (USD)", "amount", f"{amt:,}", "numeric", "Amount kept in the account for a year.",
+                      "Enter a balance greater than $0.", [("$10,000", "10000"), ("$50,000", "50000"), ("$100,000", "100000")])
+                + field("h-apy", "APY (%)", "apy", _num(apy), "decimal", "Annual percentage yield the bank quotes.",
+                        "Enter an APY between 0.01 and 20.", max_v="20")
+                + field("h-tax", "Tax rate on interest (%)", "tax", _num(HYSA_TAX), "decimal",
+                        "Example assumption: 22% federal bracket. Use your own rate.", "Enter a tax rate from 0 to 60.",
+                        max_v="60", allow_zero=True)
             )
-            title = f"{_usd(amt)} in a {apy:.1f}% APY High-Yield Savings Account (2027 Interest Calculator)"
-            desc = (
-                f"See how much interest {_usd(amt)} earns at {apy:.1f}% APY ({_usd2(r1['hysa_interest'])}/yr) "
-                f"vs a 0.38% average US bank account ({_usd2(r1['base_interest'])}/yr). Includes 5-year compounding and FDIC check."
-            )
-            related = "".join(
-                f'<a class="pill" href="hysa-{a // 1000}k-{apy_slug}-apy.html">{_usd(a)} @ {apy:.1f}%</a>'
-                for a in amounts if a != amt
-            )
+            calc = calc_block("hysa", "hysa", fields, "After-tax interest in year 1", _usd2(t["net"]),
+                              [("Interest before tax, year 1", _usd2(t["gross"])), (f"Tax at {HYSA_TAX:.0f}%", _usd2(t["tax"])),
+                               ("After-tax interest per month", _usd2(t["monthly"])),
+                               ("Balance after 5 years, after tax", _usd(t["bal5"]))],
+                              "After-tax interest breakdown")
+            fdic = (note("ok", "Done: this balance fits within the standard FDIC limit of $250,000 per depositor, per bank.")
+                    if amt <= 250_000 else
+                    note("warn", "Warning: this balance is above the $250,000 FDIC limit. Split it across insured banks."))
+            fx = ""
+            if is_live(market):
+                gbp = market["fx_rates"].get("GBP", 0)
+                krw = market["fx_rates"].get("KRW", 0)
+                fx = (f"<p>At the European Central Bank reference rate for {esc(market['fx_date'])}, {_usd(amt)} is about "
+                      f"£{amt * gbp:,.0f} or ₩{amt * krw:,.0f}.</p>")
+            others = [(f"{_usd(a)} at {apy:.1f}%", f"{bp}/hysa/hysa-{a // 1000}k-{apy_slug}-apy.html") for a in amounts if a != amt]
+            same_amt = [(f"{_usd(amt)} at {x:.1f}%", f"{bp}/hysa/hysa-{amt_slug}-{str(x).replace('.', '_')}-apy.html")
+                        for x in apys if x != apy]
             body = f"""
-            <section class="hero">
-              <span class="badge">High-Yield Savings (HYSA) • Updated {market['updated_date']}</span>
-              <h1>{html.escape(title)}</h1>
-              <p class="muted">Putting <strong>{_usd(amt)}</strong> into a <strong>{apy:.1f}% APY</strong> high-yield savings account earns <strong>{_usd2(r1['hysa_interest'])}</strong> in year 1 — that is <strong>+{_usd2(r1['extra_gain'])}</strong> more passive income than leaving it in an average 0.38% US savings account ({_usd2(r1['base_interest'])}).</p>
-              <a class="btn btn-sm" href="../apps/passive-income-planner.html">Open Interactive HYSA &amp; Dividend Planner →</a>
-            </section>
-
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-label">Year 1 Interest ({apy:.1f}% APY)</div><div class="kpi-val pos">{_usd2(r1['hysa_interest'])}</div></div>
-              <div class="kpi"><div class="kpi-label">Extra Earned vs 0.38% Bank</div><div class="kpi-val acc">+{_usd2(r1['extra_gain'])}</div></div>
-              <div class="kpi"><div class="kpi-label">Monthly Passive Interest</div><div class="kpi-val">{_usd2(r1['monthly_passive'])}/mo</div></div>
-              <div class="kpi"><div class="kpi-label">5-Year Compounded Balance</div><div class="kpi-val pos">{_usd(r5['hysa_final'])}</div></div>
-            </div>
-
-            {render_ad_slot(cfg, "hysa-mid")}
-
-            <section class="card">
-              <h2>1-Year &amp; 5-Year Comparison Table</h2>
-              <table>
-                <thead><tr><th>Account Type</th><th>APY</th><th>Year 1 Interest</th><th>5-Year Interest</th><th>5-Year Ending Balance</th></tr></thead>
-                <tbody>
-                  <tr><td><strong>High-Yield Savings (HYSA)</strong></td><td>{apy:.2f}%</td><td><strong>{_usd2(r1['hysa_interest'])}</strong></td><td><strong>{_usd2(r5['hysa_interest'])}</strong></td><td><strong>{_usd(r5['hysa_final'])}</strong></td></tr>
-                  <tr><td>Average US Bank Savings</td><td>0.38%</td><td>{_usd2(r1['base_interest'])}</td><td>{_usd2(r5['base_interest'])}</td><td>{_usd(r5['base_final'])}</td></tr>
-                </tbody>
-              </table>
-              <div class="alert success" style="margin-top:14px">
-                <strong>Deposit Protection &amp; FX Equivalent:</strong> {fdic_note}
-                At today's ECB rate ({market['fx_date']}), {_usd(amt)} ≈ <strong>£{amt * gbp_rate:,.0f} GBP</strong> / <strong>₩{amt * krw_rate:,.0f} KRW</strong>.
-              </div>
-            </section>
-
-            <section class="card faq">
-              <h2>Frequently Asked Questions</h2>
-              <details open><summary>How much money do I need at {apy:.1f}% APY to make $100 a week?</summary><p>To generate $100/week ($5,200/year) purely from interest at {apy:.1f}% APY, you need approximately <strong>{_usd(cap_100wk)}</strong> deposited across FDIC-insured accounts.</p></details>
-              <details><summary>Watch out for temporary introductory bonus rates</summary><p>Many high-yield accounts advertise a short-term welcome bonus rate that drops after 3–6 months. Always check the underlying base APY and verify there are no monthly maintenance fees.</p></details>
-            </section>
-
-            <section class="card">
-              <h3>Compare Other Deposit Amounts at {apy:.1f}% APY</h3>
-              <div class="pill-list">{related}</div>
-            </section>
-            """
-            ld = {
-                "@context": "https://schema.org",
-                "@type": "FAQPage",
-                "mainEntity": [
-                    {
-                        "@type": "Question",
-                        "name": f"How much interest does {_usd(amt)} earn at {apy:.1f}% APY?",
-                        "acceptedAnswer": {
-                            "@type": "Answer",
-                            "text": f"{_usd(amt)} at {apy:.1f}% APY earns {_usd2(r1['hysa_interest'])} in 1 year and {_usd2(r5['hysa_interest'])} over 5 years compounded.",
-                        },
-                    }
-                ],
-            }
-            pages.append((rel, title, render_page(cfg, rel, title, desc, body, market["updated_date"], json_ld=ld)))
+{head(f"How much interest {_usd(amt)} earns at {apy:.1f}% APY", f"At {apy:.1f}% APY, {_usd(amt)} earns {_usd2(r1['hysa_interest'])} in the first year before tax, {_usd2(r1['extra_gain'])} more than an account paying {base:.2f}%. Change the balance, APY or tax rate to see your own result.")}
+{calc}
+{fdic}
+<section class="sec" aria-labelledby="cmp-t"><h2 id="cmp-t">Savings account vs average account</h2>
+{table("Interest over one and five years", ["Account", "Year 1 interest", "5-year balance"],
+       [[f"Savings account ({apy:.2f}% APY)", _usd2(r1['hysa_interest']), _usd(r5['hysa_final'])],
+        [f"Average account ({base:.2f}%)", _usd2(r1['base_interest']), _usd(r5['base_final'])]], (1, 2))}
+<p>To earn $100 a week ($5,200 a year) from interest alone at {apy:.1f}% APY, you need about {_usd(cap_100wk)} before tax.</p>
+{fx}
+</section>
+<section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How this is calculated</h2>
+<p>Year 1 interest is balance × APY. The tax rate is applied to that interest, and the 5-year balance compounds once a year at the after-tax rate. Introductory bonus rates, monthly fees and state tax are not included, so check the account terms before you move money.</p>
+</section>
+{source_note(f"Benchmarks: average savings rate {base:.2f}% is an example value based on the FDIC national rate for savings (fdic.gov). APYs on this page are example assumptions, not offers.")}
+<section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other balances at {apy:.1f}% APY</h2>
+{link_list(others, "Other balances")}
+<h3>{_usd(amt)} at other rates</h3>
+{link_list(same_amt, "Other rates")}
+</section>"""
+            related = [("Dividend income calculator", f"{bp}/dividend/"), ("DiviFlow income planner", f"{bp}/apps/passive-income-planner.html"),
+                       ("SaaS subscriber calculator", f"{bp}/saas/")]
+            pages.append((rel, title, render_page(cfg, rel, title, desc, body, kind="tool", related=related,
+                                                   app={"name": title, "category": "FinanceApplication"},
+                                                   crumb_title=f"{_usd(amt)} at {apy:.1f}%")))
     return pages
 
 
-def build_dividend_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """24 High-CPC Dividend ETF income goal pages."""
+# ---------------------------------------------------------------- dividends
+
+
+def build_dividend_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
+    """24 dividend income target pages."""
     targets = [
-        ("100-week", "$100/Week", 5_200),
-        ("250-week", "$250/Week", 13_000),
-        ("500-month", "$500/Month", 6_000),
-        ("1000-month", "$1,000/Month", 12_000),
-        ("2500-month", "$2,500/Month", 30_000),
-        ("5000-month", "$5,000/Month", 60_000),
+        ("100-week", "$100 a week", 5_200),
+        ("250-week", "$250 a week", 13_000),
+        ("500-month", "$500 a month", 6_000),
+        ("1000-month", "$1,000 a month", 12_000),
+        ("2500-month", "$2,500 a month", 30_000),
+        ("5000-month", "$5,000 a month", 60_000),
     ]
     yields = [2.97, 4.0, 5.0, 6.0]
-    pages: list[tuple[str, str, str]] = []
-
+    bp = base_path(cfg)
+    pages: list[Page] = []
     for slug_t, label_t, annual_usd in targets:
         for yld in yields:
             y_slug = str(yld).replace(".", "_")
             rel = f"dividend/invest-for-{slug_t}-at-{y_slug}-yield.html"
             cap = calc_capital_for_income(annual_usd, yld)
+            cap_net = annual_usd / ((yld / 100) * (1 - DIV_TAX / 100))
             drip10 = calc_drip_projection(25_000, 500, yld, price_growth_pct=4.0, years=10)
-            etf_note = (
-                "Matches the Vanguard FTSE All-World High Dividend Yield ETF (2.97%) global benchmark."
-                if yld == 2.97
-                else f"Typical of diversified high-dividend ETFs, REITs, or covered-call income portfolios yielding {yld:.1f}%."
+            yname = f"{yld:.2f}%"
+            title = f"Dividends for {label_t} at {yname} yield"
+            desc = (f"Enter a monthly income goal, yield and tax rate to see the portfolio you need. {label_t} at a {yname} "
+                    f"yield takes about {_usd(cap)} before tax.")
+            bench = ("2.97% is an example yield close to a global high-dividend index fund."
+                     if yld == 2.97 else f"{yname} is an example yield; high-dividend funds and REITs vary a lot.")
+            monthly = round(annual_usd / 12, 2)
+            fields = (
+                field("d-inc", "Income goal after tax (USD per month)", "income", _num(monthly), "numeric",
+                      "What you want to receive each month after tax.", "Enter an income goal greater than $0.",
+                      [("$500", "500"), ("$1,000", "1000"), ("$2,500", "2500")])
+                + field("d-yld", "Dividend yield (%)", "yld", _num(yld), "decimal", bench, "Enter a yield between 0.01 and 20.", max_v="20")
+                + field("d-tax", "Tax rate on dividends (%)", "tax", _num(DIV_TAX), "decimal",
+                        "Example assumption: 15% qualified dividend rate.", "Enter a tax rate from 0 to 60.", max_v="60", allow_zero=True)
             )
-            title = f"How Much to Invest for {label_t} in Dividends at {yld:.2f}% Yield (2027 Calculator)"
-            desc = (
-                f"To earn {label_t} ({_usd(annual_usd)}/yr) in passive dividend income at a {yld:.2f}% yield, "
-                f"you need {_usd(cap)} invested. Compare DRIP compounding and ETF diversification."
-            )
-            related = "".join(
-                f'<a class="pill" href="invest-for-{st}-at-{y_slug}-yield.html">{lt} @ {yld:.2f}%</a>'
-                for st, lt, _ in targets if st != slug_t
-            )
+            calc = calc_block("dividend", "dividend", fields, "Portfolio needed", _usd(cap_net),
+                              [("After-tax income per year", _usd(annual_usd)), ("Dividends before tax", _usd(cap_net * yld / 100)),
+                               ("After-tax income per week", _usd2(annual_usd / 52))], "Portfolio needed breakdown")
+            others = [(f"{lt} at {yname}", f"{bp}/dividend/invest-for-{st}-at-{y_slug}-yield.html") for st, lt, _ in targets if st != slug_t]
             body = f"""
-            <section class="hero">
-              <span class="badge green">Dividend ETF Passive Income • Updated {market['updated_date']}</span>
-              <h1>{html.escape(title)}</h1>
-              <p class="muted">To generate <strong>{label_t}</strong> ({_usd(annual_usd)}/year) in quarterly dividends at a <strong>{yld:.2f}%</strong> dividend yield, you need approximately <strong>{_usd(cap)}</strong> invested. {etf_note}</p>
-              <a class="btn btn-sm" href="../apps/passive-income-planner.html">Customize in DiviFlow DRIP Planner →</a>
-            </section>
-
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-label">Required Dividend Portfolio</div><div class="kpi-val acc">{_usd(cap)}</div></div>
-              <div class="kpi"><div class="kpi-label">Annual Dividend Target</div><div class="kpi-val pos">{_usd(annual_usd)}/yr</div></div>
-              <div class="kpi"><div class="kpi-label">Monthly Average Payout</div><div class="kpi-val">{_usd2(annual_usd / 12)}/mo</div></div>
-              <div class="kpi"><div class="kpi-label">Weekly Passive Income</div><div class="kpi-val pos">{_usd2(annual_usd / 52)}/wk</div></div>
-            </div>
-
-            {render_ad_slot(cfg, "dividend-mid")}
-
-            <section class="card">
-              <h2>10-Year DRIP Simulation ($25,000 Start + $500/mo Auto-Invest)</h2>
-              <p class="muted">Assuming {yld:.2f}% dividend yield reinvested plus 4.0% annual share-price appreciation:</p>
-              <table>
-                <thead><tr><th>Metric</th><th>10-Year DRIP Outcome</th></tr></thead>
-                <tbody>
-                  <tr><td>Total Cash Contributed</td><td>{_usd(drip10['total_contributed'])}</td></tr>
-                  <tr><td>Projected Ending Portfolio Value</td><td><strong>{_usd(drip10['ending_balance'])}</strong></td></tr>
-                  <tr><td>Projected Annual Dividend in Year 10</td><td><strong>{_usd2(drip10['annual_dividend'])}/yr ({_usd2(drip10['weekly_dividend'])}/wk)</strong></td></tr>
-                </tbody>
-              </table>
-            </section>
-
-            <section class="card">
-              <h3>Explore Other Passive Dividend Targets at {yld:.2f}% Yield</h3>
-              <div class="pill-list">{related}</div>
-            </section>
-            """
-            pages.append((rel, title, render_page(cfg, rel, title, desc, body, market["updated_date"])))
+{head(f"How much to invest for {label_t} in dividends at a {yname} yield", f"Before tax, {label_t} ({_usd(annual_usd)} a year) at a {yname} yield needs about {_usd(cap)} invested. After a {DIV_TAX:.0f}% tax on dividends the figure rises to {_usd(cap_net)}.")}
+{calc}
+<section class="sec" aria-labelledby="drip-t"><h2 id="drip-t">Reinvesting for 10 years</h2>
+<p>Example: $25,000 to start, $500 added each month, dividends reinvested at {yname} and prices growing 4.0% a year (example assumptions, before tax).</p>
+{table("10-year reinvestment example", ["Item", "After 10 years"],
+       [["Cash you put in", _usd(drip10['total_contributed'])], ["Portfolio value", _usd(drip10['ending_balance'])],
+        ["Dividends in year 10", f"{_usd2(drip10['annual_dividend'])} a year"]], (1,))}
+</section>
+<section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How this is calculated</h2>
+<p>Portfolio needed = yearly income ÷ (yield × (1 − tax rate)). Yields change with prices and payouts, and funds can cut dividends, so treat the result as a range, not a promise. Fund fees and foreign withholding tax are not included.</p>
+</section>
+{source_note("Yields and tax rates on this page are example assumptions, not quotes for any fund.")}
+<section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other income goals at {yname}</h2>
+{link_list(others, "Other income goals")}
+</section>"""
+            related = [("Savings interest calculator", f"{bp}/hysa/"), ("DiviFlow income planner", f"{bp}/apps/passive-income-planner.html"),
+                       ("Property cash flow", f"{bp}/property/")]
+            pages.append((rel, title, render_page(cfg, rel, title, desc, body, kind="tool", related=related,
+                                                   app={"name": title, "category": "FinanceApplication"},
+                                                   crumb_title=f"{label_t} at {yname}")))
     return pages
 
 
-def build_property_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """24 Commercial NNN vs Residential Rental comparison pages."""
+# ---------------------------------------------------------------- property
+
+
+def build_property_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
+    """24 triple-net (NNN) lease vs mortgaged rental pages."""
     prices = [150_000, 200_000, 300_000, 370_000, 500_000, 1_000_000]
     caps = [6.5, 7.5, 8.5, 9.5]
-    pages: list[tuple[str, str, str]] = []
-
+    bp = base_path(cfg)
+    pages: list[Page] = []
     for price in prices:
         p_slug = f"{price // 1000}k"
         for cap in caps:
             c_slug = str(cap).replace(".", "_")
             rel = f"property/nnn-vs-residential-{p_slug}-{c_slug}-cap.html"
             res = calc_property_comparison(price, commercial_cap_rate_pct=cap)
-            title = f"{_usd(price)} Property: Commercial NNN ({cap:.1f}% Cap) vs Mortgaged Residential Cash Flow"
-            desc = (
-                f"Compare a {_usd(price)} leveraged residential rental ({_usd(res['res_net_cashflow_mo'])}/mo net cash flow) "
-                f"against an outright Commercial NNN lease ({_usd(res['comm_net_cashflow_mo'])}/mo) and 10-year value ({_usd(res['future_value_10y'])})."
-            )
-            related = "".join(
-                f'<a class="pill" href="nnn-vs-residential-{p // 1000}k-{c_slug}-cap.html">{_usd(p)} @ {cap:.1f}% Cap</a>'
-                for p in prices if p != price
-            )
-            alert_cls = "danger" if res["res_net_cashflow_mo"] < 0 else "success"
+            title = f"{_usd(price)} NNN lease vs rental at {cap:.1f}% cap"
+            desc = (f"Compare a {_usd(price)} mortgaged rental ({_usd(res['res_net_cashflow_mo'])} a month) with a triple-net "
+                    f"lease bought outright at a {cap:.1f}% cap rate ({_usd(res['comm_net_cashflow_mo'])} a month), before income tax.")
+            verdict = (note("warn", f"Warning: the mortgaged rental loses {_usd(-res['res_net_cashflow_mo'])} a month before vacancies and repairs.")
+                       if res["res_net_cashflow_mo"] < 0 else
+                       note("ok", f"Done: the mortgaged rental keeps {_usd(res['res_net_cashflow_mo'])} a month after costs."))
+            others = [(f"{_usd(p)} at {cap:.1f}% cap", f"{bp}/property/nnn-vs-residential-{p // 1000}k-{c_slug}-cap.html") for p in prices if p != price]
             body = f"""
-            <section class="hero">
-              <span class="badge warn">Commercial NNN vs Residential Analysis • {market['updated_date']}</span>
-              <h1>{html.escape(title)}</h1>
-              <p class="muted">At 7.0% mortgage rates with 20% down ({_usd(res['down_payment'])}), a {_usd(price)} residential rental faces {_usd(res['mortgage_mo'])}/mo in debt service plus {_usd(res['res_expenses_mo'])}/mo in 1% maintenance &amp; 8% management fees — leaving <strong>{_usd(res['res_net_cashflow_mo'])}/mo</strong>. Meanwhile, an outright Commercial NNN lease at {cap:.1f}% cap rate yields <strong>+{_usd(res['comm_net_cashflow_mo'])}/mo</strong> with tenant-paid maintenance.</p>
-              <a class="btn btn-sm" href="../apps/commercial-nnn-analyzer.html">Run Custom Numbers in PropYield Pro →</a>
-            </section>
-
-            <div class="alert {alert_cls}">
-              <strong>Cash Flow Verdict:</strong> Residential Net = <strong>{_usd(res['res_net_cashflow_mo'])}/mo</strong> vs Commercial NNN Net = <strong>+{_usd(res['comm_net_cashflow_mo'])}/mo</strong> ({_usd(res['comm_net_cashflow_wk'])}/week).
-            </div>
-
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-label">Residential Net / Mo</div><div class="kpi-val {'neg' if res['res_net_cashflow_mo'] < 0 else 'pos'}">{_usd(res['res_net_cashflow_mo'])}</div></div>
-              <div class="kpi"><div class="kpi-label">Commercial NNN Net / Mo</div><div class="kpi-val pos">+{_usd(res['comm_net_cashflow_mo'])}</div></div>
-              <div class="kpi"><div class="kpi-label">10-Yr Value (4.5%/yr)</div><div class="kpi-val acc">{_usd(res['future_value_10y'])}</div></div>
-              <div class="kpi"><div class="kpi-label">10-Yr Equity Appreciation</div><div class="kpi-val pos">+{_usd(res['equity_gain_10y'])}</div></div>
-            </div>
-
-            {render_ad_slot(cfg, "property-seo")}
-
-            <section class="card">
-              <h3>Compare Other Property Price Tiers at {cap:.1f}% Cap Rate</h3>
-              <div class="pill-list">{related}</div>
-            </section>
-            """
-            pages.append((rel, title, render_page(cfg, rel, title, desc, body, market["updated_date"])))
+{head(f"Cash flow of a {_usd(price)} property: NNN lease or mortgaged rental", f"With 20% down ({_usd(res['down_payment'])}) and a 7.0% mortgage, the rental pays {_usd(res['mortgage_mo'])} a month in debt and {_usd(res['res_expenses_mo'])} in upkeep and management. A triple-net (NNN) lease bought with cash at a {cap:.1f}% cap rate brings in {_usd(res['comm_net_cashflow_mo'])} a month, because the tenant pays upkeep.")}
+<div class="kpi-grid" role="list">
+<div class="kpi" role="listitem"><span class="kpi-label">Rental net per month</span><span class="kpi-val">{_usd(res['res_net_cashflow_mo'])}</span></div>
+<div class="kpi" role="listitem"><span class="kpi-label">NNN net per month</span><span class="kpi-val">{_usd(res['comm_net_cashflow_mo'])}</span></div>
+<div class="kpi" role="listitem"><span class="kpi-label">Value in 10 years</span><span class="kpi-val">{_usd(res['future_value_10y'])}</span></div>
+<div class="kpi" role="listitem"><span class="kpi-label">Gain in 10 years</span><span class="kpi-val">{_usd(res['equity_gain_10y'])}</span></div>
+</div>
+{verdict}
+<section class="sec" aria-labelledby="cmp-t"><h2 id="cmp-t">Side by side</h2>
+{table("Monthly cash flow", ["Item", "Rental", "NNN lease"],
+       [["Cash up front", _usd(res['down_payment']), _usd(price)],
+        ["Mortgage per month", _usd(res['mortgage_mo']), "$0"],
+        ["Upkeep and management", _usd(res['res_expenses_mo']), "$0 (tenant pays)"],
+        ["Net per month", _usd(res['res_net_cashflow_mo']), _usd(res['comm_net_cashflow_mo'])]], (1, 2))}
+<p><a class="btn btn-secondary" href="{bp}/apps/commercial-nnn-analyzer.html">Change the numbers in PropYield</a></p>
+</section>
+<section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How this is calculated</h2>
+<p>The rental uses a 30-year mortgage at 7.0%, 1% of the price a year for upkeep and 8% of rent for management. The NNN figure is price × cap rate ÷ 12. Vacancies, insurance, property tax on the rental side and income tax are left out, so both numbers are before tax.</p>
+</section>
+{source_note("Mortgage rate, rent and 4.5% yearly growth are example assumptions, not market quotes.")}
+<section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other prices at {cap:.1f}% cap</h2>
+{link_list(others, "Other prices")}
+</section>"""
+            related = [("PropYield cash flow app", f"{bp}/apps/commercial-nnn-analyzer.html"), ("Savings interest calculator", f"{bp}/hysa/"),
+                       ("Dividend income calculator", f"{bp}/dividend/")]
+            pages.append((rel, title, render_page(cfg, rel, title, desc, body, kind="tool", related=related,
+                                                   app={"name": title, "category": "FinanceApplication"},
+                                                   crumb_title=f"{_usd(price)} at {cap:.1f}% cap")))
     return pages
 
 
-def build_pod_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """12 Copyright-Safe Public Domain POD Blueprint pages."""
+# ---------------------------------------------------------------- POD
+
+
+def short_name(name: str) -> str:
+    return name.split(" (")[0]
+
+
+def build_pod_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
+    """12 public-domain status guides (not legal advice)."""
     econ = calc_pod_economics(24.0, 30.0, 100.0)
-    pages: list[tuple[str, str, str]] = []
+    bp = base_path(cfg)
+    pages: list[Page] = []
     for item in PUBLIC_DOMAIN_CATALOG:
         rel = f"pod/{item.slug}-public-domain-pod-guide.html"
-        title = f"{item.name} Public Domain POD Guide — Copyright-Safe Slogans, Etsy Tags & Margins"
-        desc = (
-            f"Sell {item.name} ({item.pd_year}) legally with Print-on-Demand on Gelato & Etsy. "
-            f"Includes verified copyright scope, {len(item.slogans)} ready slogans, SEO tags, and $100/week margin math."
-        )
-        slogans_li = "".join(f"<li><strong>{html.escape(s)}</strong></li>" for s in item.slogans)
-        tags_html = "".join(f'<span class="pill">{html.escape(t)}</span>' for t in item.etsy_tags)
-        other_links = "".join(
-            f'<a class="pill" href="{x.slug}-public-domain-pod-guide.html">{html.escape(x.name)}</a>'
-            for x in PUBLIC_DOMAIN_CATALOG if x.slug != item.slug
-        )
+        name = short_name(item.name)
+        title = f"{name} public-domain status guide"
+        desc = (f"Is {name} in the US public domain? Status {item.pd_year}, what you can print, what to avoid, "
+                f"slogan ideas and tags. Not legal advice.")
+        slogans = "".join(f"<li>{esc(s)}</li>" for s in item.slogans)
+        tags = "".join(f"<li>{esc(t)}</li>" for t in item.etsy_tags)
+        others = [(short_name(x.name), f"{bp}/pod/{x.slug}-public-domain-pod-guide.html") for x in PUBLIC_DOMAIN_CATALOG if x.slug != item.slug]
         body = f"""
-        <section class="hero">
-          <span class="badge green">Public Domain POD Blueprint • {html.escape(item.pd_year)}</span>
-          <h1>{html.escape(item.name)} — Copyright-Safe Print-on-Demand Blueprint</h1>
-          <p class="muted"><strong>Creator:</strong> {html.escape(item.creator)} | <strong>Public Domain Status:</strong> {html.escape(item.pd_year)}</p>
-          <a class="btn green btn-sm" href="../apps/public-domain-pod-studio.html">Open Live SVG Mockup Generator for {html.escape(item.name)} →</a>
-        </section>
-
-        <div class="alert success"><strong>Safe Legal Scope:</strong> {html.escape(item.safe_scope)}</div>
-        <div class="alert danger"><strong>Trademark &amp; Adaptation Warning:</strong> {html.escape(item.caution)}</div>
-
-        <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-label">Avg POD Retail Price</div><div class="kpi-val">{_usd2(econ['retail_price'])}</div></div>
-          <div class="kpi"><div class="kpi-label">Est. Profit / Sale (30%)</div><div class="kpi-val pos">{_usd2(econ['profit_per_sale'])}</div></div>
-          <div class="kpi"><div class="kpi-label">Sales Needed for $100/Wk</div><div class="kpi-val acc">{econ['sales_per_week']} / week</div></div>
-          <div class="kpi"><div class="kpi-label">Best Product Formats</div><div class="kpi-val" style="font-size:0.95rem">{html.escape(', '.join(item.best_products[:2]))}</div></div>
-        </div>
-
-        {render_ad_slot(cfg, "pod-seo")}
-
-        <section class="card">
-          <h2>Ready-to-Print Slogan Ideas for {html.escape(item.name)}</h2>
-          <ul>{slogans_li}</ul>
-          <h3 style="margin-top:16px">Etsy / Gelato SEO Tags</h3>
-          <div class="pill-list">{tags_html}</div>
-        </section>
-
-        <section class="card">
-          <h3>More Copyright-Safe Public Domain POD Niches</h3>
-          <div class="pill-list">{other_links}</div>
-        </section>
-        """
-        pages.append((rel, title, render_page(cfg, rel, title, desc, body, market["updated_date"])))
+{head(f"{name}: public-domain status guide (not legal advice)", f"Creator: {esc(item.creator)}. US status: {esc(item.pd_year)}. Use this page to check what you may print before you list a product, then confirm trademarks yourself.")}
+{note("ok", f"Done: {esc(item.safe_scope)}")}
+{note("warn", f"Warning: {esc(item.caution)}")}
+<section class="sec" aria-labelledby="sl-t"><h2 id="sl-t">Slogan ideas</h2>
+<ul class="prose">{slogans}</ul>
+<h3>Search tags</h3>
+<ul class="tag-list" aria-label="Search tags">{tags}</ul>
+<p><a class="btn btn-secondary" href="{bp}/apps/public-domain-pod-studio.html">Make a print file in PD-POD Studio</a></p>
+</section>
+<section class="sec" aria-labelledby="m-t"><h2 id="m-t">Margin example</h2>
+{table("Print-on-demand margin example", ["Item", "Amount"],
+       [["Retail price", _usd2(econ['retail_price'])], ["Profit per sale at 30% margin", _usd2(econ['profit_per_sale'])],
+        ["Sales a week for $100 profit", str(econ['sales_per_week'])]], (1,))}
+</section>
+<section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How to use this guide</h2>
+<p>Copyright and trademark are separate. An expired copyright lets you use the original text or drawing, but a company may still hold a trademark on the name or a later design. Check the USPTO trademark search and the marketplace's own rules before you sell.</p>
+</section>
+{source_note("Status notes are a summary for education, not legal advice. Margin figures are example assumptions.")}
+<section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other public-domain works</h2>
+{link_list(others, "Other works")}
+</section>"""
+        related = [("PD-POD Studio", f"{bp}/apps/public-domain-pod-studio.html"), ("SaaS subscriber calculator", f"{bp}/saas/"),
+                   ("Savings interest calculator", f"{bp}/hysa/")]
+        pages.append((rel, title, render_page(cfg, rel, title, desc, body, kind="article", related=related, crumb_title=name)))
     return pages
 
 
-def build_saas_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """20 B2B Micro-SaaS MRR & $100/Week Subscriber Calculator pages."""
+# ---------------------------------------------------------------- SaaS
+
+
+def build_saas_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
+    """20 subscription revenue pages."""
     prices = [19, 29, 49, 79, 99]
     targets = [
-        ("100-week", "$100/Week", 434),
-        ("1000-month", "$1,000/Month", 1_000),
-        ("5000-month", "$5,000/Month", 5_000),
-        ("10000-month", "$10,000/Month", 10_000),
+        ("100-week", "$100 a week", 434),
+        ("1000-month", "$1,000 a month", 1_000),
+        ("5000-month", "$5,000 a month", 5_000),
+        ("10000-month", "$10,000 a month", 10_000),
     ]
-    pages: list[tuple[str, str, str]] = []
-
+    bp = base_path(cfg)
+    pages: list[Page] = []
     for price in prices:
         for t_slug, t_label, t_mo in targets:
             rel = f"saas/micro-saas-{price}-mo-for-{t_slug}.html"
-            m = calc_microsaas_mrr(price, t_mo, monthly_churn_pct=4.0)
-            title = f"B2B Micro-SaaS at ${price}/Month: How Many Subscribers for {t_label}?"
-            desc = (
-                f"At ${price}/month, your Vibe-Coded B2B Micro-SaaS needs just {m['subs_needed']} paying business customers "
-                f"to earn {t_label} (${m['actual_mrr']:,.0f} MRR / ${m['actual_arr']:,.0f} ARR)."
+            m = calc_microsaas_mrr(price, t_mo, monthly_churn_pct=SAAS_CHURN)
+            title = f"Subscribers for {t_label} at ${price} a month"
+            desc = (f"Enter a price, revenue goal and churn to see how many paying customers you need. At ${price} a month, "
+                    f"{t_label} takes {m['subs_needed']} subscribers.")
+            fields = (
+                field("s-price", "Price per customer (USD per month)", "price", str(price), "numeric",
+                      "What one customer pays each month.", "Enter a price greater than $0.", [("$19", "19"), ("$49", "49"), ("$99", "99")])
+                + field("s-target", "Revenue goal (USD per month)", "target", f"{t_mo:,}", "numeric",
+                        "Monthly recurring revenue you want.", "Enter a goal greater than $0.")
+                + field("s-churn", "Monthly churn (%)", "churn", _num(SAAS_CHURN), "decimal",
+                        "Example assumption: 4% of customers leave each month.", "Enter churn between 0.1 and 50.", max_v="50")
             )
-            related = "".join(
-                f'<a class="pill" href="micro-saas-{p}-mo-for-{t_slug}.html">${p}/mo → {t_label}</a>'
-                for p in prices if p != price
-            )
+            subs = m["subs_needed"]
+            calc = calc_block("saas", "saas", fields, "Paying subscribers needed", str(subs),
+                              [("Monthly revenue at that count", _usd(subs * price)), ("Revenue per year", _usd(subs * price * 12)),
+                               ("New subscribers each month to replace churn", str(max(1, -(-subs * 4 // 100)))),
+                               ("Average revenue per customer (lifetime)", _usd(price / (SAAS_CHURN / 100)))],
+                              "Subscriber breakdown")
+            others = [(f"${p} a month for {t_label}", f"{bp}/saas/micro-saas-{p}-mo-for-{t_slug}.html") for p in prices if p != price]
             body = f"""
-            <section class="hero">
-              <span class="badge">Vibe-Coded B2B Micro-SaaS Unit Economics • {market['updated_date']}</span>
-              <h1>{html.escape(title)}</h1>
-              <p class="muted">Instead of competing with Uber or MyFitnessPal, solving one painful B2B workflow (like driving instructor scheduling or niche contractor quoting) at <strong>${price}/month</strong> requires only <strong>{m['subs_needed']} paying businesses</strong> to hit <strong>{t_label}</strong>.</p>
-              <a class="btn btn-sm" href="../apps/clutch-driving-instructor.html">Inspect Our Live Vibe-Coded B2B Demo (Clutch) →</a>
-            </section>
-
-            <div class="kpi-grid">
-              <div class="kpi"><div class="kpi-label">Paying Subscribers Needed</div><div class="kpi-val acc">{m['subs_needed']}</div></div>
-              <div class="kpi"><div class="kpi-label">Monthly Recurring Revenue</div><div class="kpi-val pos">{_usd(m['actual_mrr'])}/mo</div></div>
-              <div class="kpi"><div class="kpi-label">Annualized Run Rate (ARR)</div><div class="kpi-val pos">{_usd(m['actual_arr'])}/yr</div></div>
-              <div class="kpi"><div class="kpi-label">Customer LTV (4% Churn)</div><div class="kpi-val">{_usd(m['customer_ltv'])}</div></div>
-            </div>
-
-            {render_ad_slot(cfg, "saas-seo")}
-
-            <section class="card">
-              <h2>Churn Sensitivity Table at ${price}/month</h2>
-              <table>
-                <thead><tr><th>Monthly Churn</th><th>Avg Customer Lifetime</th><th>Customer LTV</th><th>New Signups/Mo to Hold {m['subs_needed']} Users</th></tr></thead>
-                <tbody>
-                  <tr><td>2% (Sticky B2B Workflow)</td><td>50.0 months</td><td>{_usd(price * 50)}</td><td>{max(1, round(m['subs_needed'] * 0.02))}</td></tr>
-                  <tr><td>4% (Healthy SMB SaaS)</td><td>25.0 months</td><td>{_usd(price * 25)}</td><td>{max(1, round(m['subs_needed'] * 0.04))}</td></tr>
-                  <tr><td>8% (High Churn Consumer)</td><td>12.5 months</td><td>{_usd(price * 12.5)}</td><td>{max(1, round(m['subs_needed'] * 0.08))}</td></tr>
-                </tbody>
-              </table>
-            </section>
-
-            <section class="card">
-              <h3>Compare Other Price Points for {t_label}</h3>
-              <div class="pill-list">{related}</div>
-            </section>
-            """
-            pages.append((rel, title, render_page(cfg, rel, title, desc, body, market["updated_date"])))
+{head(f"How many subscribers you need for {t_label} at ${price} a month", f"At ${price} a month, {subs} paying customers bring in {_usd(m['actual_mrr'])} a month ({_usd(m['actual_arr'])} a year). Churn decides how many new customers you need just to stay there.")}
+{calc}
+<section class="sec" aria-labelledby="ch-t"><h2 id="ch-t">How churn changes the picture</h2>
+{table(f"Churn at ${price} a month", ["Monthly churn", "Average lifetime", "Revenue per customer"],
+       [["2%", "50 months", _usd(price * 50)], ["4%", "25 months", _usd(price * 25)], ["8%", "12.5 months", _usd(price * 12.5)]], (1, 2))}
+</section>
+<section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How this is calculated</h2>
+<p>Subscribers needed = revenue goal ÷ price, rounded up. Average lifetime = 1 ÷ churn. Payment fees, refunds, taxes and the cost of finding customers are not included.</p>
+</section>
+{source_note("Churn rates on this page are example assumptions for small business software, not measured data.")}
+<section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other prices for {t_label}</h2>
+{link_list(others, "Other prices")}
+</section>"""
+            related = [("Clutch lesson manager", f"{bp}/apps/clutch-driving-instructor.html"), ("Savings interest calculator", f"{bp}/hysa/"),
+                       ("Dividend income calculator", f"{bp}/dividend/")]
+            pages.append((rel, title, render_page(cfg, rel, title, desc, body, kind="tool", related=related,
+                                                   app={"name": title, "category": "BusinessApplication"},
+                                                   crumb_title=f"${price} for {t_label}")))
     return pages
+
+
+# ---------------------------------------------------------------- section hubs (M-08)
+
+
+HUBS: dict[str, dict[str, str]] = {
+    "hysa": {
+        "title": "Savings interest calculators",
+        "h1": "Savings account interest after tax",
+        "lead": "Pick a balance and an APY to see what a high-yield savings account pays after tax.",
+        "intro": ("If you are deciding where to keep an emergency fund or cash you will need within a year or two, start "
+                  "here. Compare the APY with what your current bank pays and check that the balance stays under the "
+                  "FDIC limit at each bank. The average rate used for comparison is an example value based on the FDIC "
+                  "national rate for savings; bonus rates, fees and state tax are not included, so read the account terms."),
+    },
+    "dividend": {
+        "title": "Dividend income calculators",
+        "h1": "How much to invest for a dividend income goal",
+        "lead": "Pick an income goal and a yield to see the portfolio you need before and after tax.",
+        "intro": ("Use these pages when you want regular income from funds or stocks and need a rough size for the "
+                  "portfolio. A higher yield means less money up front but usually more risk of cuts, so compare a broad "
+                  "index yield with higher-yield options. Yields here are example assumptions and the tax rate is an "
+                  "example qualified dividend rate; fund fees and withholding tax are not included."),
+    },
+    "property": {
+        "title": "Rental vs NNN lease cash flow",
+        "h1": "Cash flow of a rental vs a triple-net lease",
+        "lead": "Pick a price and a cap rate to compare a mortgaged rental with a triple-net (NNN) lease.",
+        "intro": ("These pages are for people weighing a first rental against a small commercial unit leased on triple-net "
+                  "terms. Look at monthly cash flow first, then at how much cash each option ties up. Mortgage rate, rent, "
+                  "upkeep and growth are example assumptions; vacancies, insurance and income tax are not included."),
+    },
+    "saas": {
+        "title": "SaaS subscriber calculators",
+        "h1": "How many subscribers a small software product needs",
+        "lead": "Pick a price and a revenue goal to see the subscribers and churn you have to plan for.",
+        "intro": ("If you sell a small subscription product, these pages turn a revenue goal into a customer count. Compare "
+                  "prices side by side, then check the churn table: at higher churn you need many more sign-ups every "
+                  "month. Churn values are example assumptions; payment fees, refunds and taxes are not included."),
+    },
+    "pod": {
+        "title": "Public-domain status guides",
+        "h1": "Public-domain status guide (not legal advice)",
+        "lead": "Check what you may print from classic works before you list a print-on-demand product.",
+        "intro": ("Use these guides before you design a shirt or poster from an old book, film or cartoon. For each work "
+                  "you get the US status, the parts that are safe to use and the later versions that are still protected. "
+                  "Status notes are a summary for education and trademarks are checked separately, so confirm with the "
+                  "USPTO search and the marketplace rules."),
+    },
+}
+
+
+def _group_links(pages: list[Page], key) -> list[tuple[str, list[tuple[str, str]]]]:
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for rel, title, _ in pages:
+        groups.setdefault(key(rel, title), []).append((title, rel))
+    return list(groups.items())
+
+
+def build_section_hubs(cfg: SiteConfig, market: dict[str, Any], families: dict[str, list[Page]],
+                       apps: list[tuple[str, str, str]]) -> list[tuple[str, str]]:
+    """Five family hubs + the apps hub (M-08). apps = [(rel, name, description)]."""
+    bp = base_path(cfg)
+    out: list[tuple[str, str]] = []
+    group_key = {
+        "hysa": lambda rel, t: t.split(" at ")[1].replace(" interest calculator", "") if " at " in t else "Other",
+        "dividend": lambda rel, t: t.split(" at ")[1] if " at " in t else "Other",
+        "property": lambda rel, t: "Cap rate " + t.rsplit(" at ", 1)[1].replace(" cap", "") if " at " in t else "Other",
+        "saas": lambda rel, t: "Price " + t.rsplit(" at ", 1)[1] if " at " in t else "Other",
+        "pod": lambda rel, t: "Works",
+    }
+    for fam, meta in HUBS.items():
+        rel = f"{fam}/index.html"
+        groups = _group_links(families[fam], group_key[fam])
+        sections = ""
+        for i, (gname, items) in enumerate(groups):
+            links = [(t.replace(" calculator", "").replace(" public-domain status guide", ""), f"{bp}/{r}") for t, r in items]
+            sections += f'<h3 id="g{i}">{esc(gname)}</h3>{link_list(links, gname)}'
+        body = f"""
+{head(meta["h1"], meta["lead"])}
+<section class="sec prose" aria-labelledby="about-t"><h2 id="about-t">Before you start</h2><p>{esc(meta["intro"])}</p></section>
+<section class="sec" aria-labelledby="list-t"><h2 id="list-t">All pages</h2>{sections}</section>
+{source_note("Figures on these pages use example assumptions unless a source and date are shown.")}"""
+        out.append((rel, render_page(cfg, rel, meta["title"], f"{meta['lead']} {meta['intro']}", body, kind="hub")))
+    # apps hub
+    rel = "apps/index.html"
+    cards = "".join(
+        f'<a class="card card--tool" href="{bp}/{r}" aria-labelledby="ap{i}-t" aria-describedby="ap{i}-d">'
+        f'<span class="card__title" id="ap{i}-t">{esc(n)}</span><span class="card__desc" id="ap{i}-d">{esc(d)}</span></a>'
+        for i, (r, n, d) in enumerate(apps)
+    )
+    body = f"""
+{head("Apps that run in your browser", "Each app keeps your data on this device. Nothing is sent to a server, and you can export a backup file.")}
+<div class="card-grid">{cards}</div>
+<section class="sec prose" aria-labelledby="about-t"><h2 id="about-t">Before you start</h2><p>Clutch stores learners and lessons for a driving instructor, PropYield compares a rental with a triple-net lease, DiviFlow sizes savings and dividend goals, and PD-POD Studio makes a print file from a public-domain work. Data stays in your browser storage, so clearing site data removes it; use the export buttons to keep a copy. Figures inside the apps are example assumptions you can change.</p></section>"""
+    out.append((rel, render_page(cfg, rel, "Browser apps for savers and small businesses",
+                                 "Four free browser apps: a lesson manager for driving instructors, a rental vs NNN cash flow tool, "
+                                 "a savings and dividend planner, and a public-domain print studio.", body, kind="hub")))
+    return out
+
+
+# ---------------------------------------------------------------- home + legal
 
 
 def build_core_pages(
     cfg: SiteConfig,
     market: dict[str, Any],
-    hysa_pages: list[tuple[str, str, str]],
-    div_pages: list[tuple[str, str, str]],
-    prop_pages: list[tuple[str, str, str]],
-    pod_pages: list[tuple[str, str, str]],
-    saas_pages: list[tuple[str, str, str]],
+    hysa_pages: list[Page],
+    div_pages: list[Page],
+    prop_pages: list[Page],
+    pod_pages: list[Page],
+    saas_pages: list[Page],
 ) -> list[tuple[str, str]]:
     """Build index.html, about.html, privacy.html, disclaimer.html, terms.html."""
-    total_pages = 4 + len(hysa_pages) + len(div_pages) + len(prop_pages) + len(pod_pages) + len(saas_pages) + 5
-
-    hysa_links = "".join(f'<a class="pill" href="{rel}">{html.escape(t.split("(")[0].strip())}</a>' for rel, t, _ in hysa_pages[:8])
-    div_links = "".join(f'<a class="pill" href="{rel}">{html.escape(t.split("(")[0].strip())}</a>' for rel, t, _ in div_pages[:8])
-    prop_links = "".join(f'<a class="pill" href="{rel}">{html.escape(t.split(":")[0])} ({rel.split("-")[-2].replace("_",".")}% Cap)</a>' for rel, t, _ in prop_pages[:8])
-    pod_links = "".join(f'<a class="pill" href="{rel}">{html.escape(t.split("—")[0].strip())}</a>' for rel, t, _ in pod_pages)
-    saas_links = "".join(f'<a class="pill" href="{rel}">{html.escape(t.split(":")[0])} → {rel.split("-for-")[1].replace(".html","")}</a>' for rel, t, _ in saas_pages[:8])
-
+    bp = base_path(cfg)
+    cards_def = [
+        ("hysa", "Savings", "Interest after tax"),
+        ("dividend", "Dividends", "Income portfolios"),
+        ("property", "Property", "Rental vs NNN"),
+        ("saas", "SaaS", "Subscribers needed"),
+    ]
+    cards = "".join(
+        f'<a class="card card--tool" href="{bp}/{s}/" aria-labelledby="c-{s}-t" aria-describedby="c-{s}-d">'
+        f'<span class="tag">Section</span><span class="card__title" id="c-{s}-t">{esc(t)}</span>'
+        f'<span class="card__desc" id="c-{s}-d">{esc(d)}</span></a>'
+        for s, t, d in cards_def
+    )
+    popular = [
+        ("$10,000 at 4.2% APY: interest after tax", f"{bp}/hysa/hysa-10k-4_2-apy.html"),
+        ("Dividends for $1,000 a month at 4.00%", f"{bp}/dividend/invest-for-1000-month-at-4_0-yield.html"),
+        ("$370,000 rental vs NNN lease at 7.5% cap", f"{bp}/property/nnn-vs-residential-370k-7_5-cap.html"),
+        ("Subscribers for $1,000 a month at $29", f"{bp}/saas/micro-saas-29-mo-for-1000-month.html"),
+        ("Public-domain status guides", f"{bp}/pod/"),
+        ("Browser apps: Clutch, PropYield, DiviFlow", f"{bp}/apps/"),
+    ]
     index_body = f"""
-    <section class="hero">
-      <span class="badge green">Live Auto-Synced Suite ({market['updated_date']}) • {total_pages} Free Tools &amp; Blueprints</span>
-      <h1>WealthStack Studio — 2027 Passive Income Calculators &amp; Free B2B Micro-SaaS Apps</h1>
-      <p class="muted">Zero sign-up, zero subscription fees. Use our 4 full browser-based Vibe-Coded web apps and 100+ data-backed calculators covering High-Yield Savings (HYSA), Global Dividend ETFs, Commercial NNN Real Estate, Copyright-Safe Public Domain POD, and B2B Micro-SaaS economics.</p>
-      <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-label">US Top HYSA Benchmark</div><div class="kpi-val pos">4.20% APY</div></div>
-        <div class="kpi"><div class="kpi-label">Global Dividend ETF</div><div class="kpi-val acc">2.97% Yield</div></div>
-        <div class="kpi"><div class="kpi-label">Live USD/GBP Rate</div><div class="kpi-val">{market['fx_rates']['GBP']:.4f}</div></div>
-        <div class="kpi"><div class="kpi-label">Live USD/KRW Rate</div><div class="kpi-val">{market['fx_rates']['KRW']:,.0f}</div></div>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>4 Interactive Vibe-Coded B2B &amp; Investor Web Apps (Free Forever)</h2>
-      <div class="grid">
-        <div class="card" style="margin:0;background:var(--surface-2)">
-          <span class="badge green">B2B Micro-SaaS</span>
-          <h3>Clutch — Driving Instructor Manager</h3>
-          <p class="muted">Manage 30+ learners, skill checklists, lesson calendar bookings, and printable progress reports offline.</p>
-          <a class="btn btn-sm" href="apps/clutch-driving-instructor.html">Launch Clutch App →</a>
-        </div>
-        <div class="card" style="margin:0;background:var(--surface-2)">
-          <span class="badge warn">Real Estate</span>
-          <h3>PropYield Pro — NNN vs Residential</h3>
-          <p class="muted">Detect negative cash flow traps in mortgaged rentals vs tenant-maintained Commercial NNN leases.</p>
-          <a class="btn btn-sm" href="apps/commercial-nnn-analyzer.html">Launch PropYield Pro →</a>
-        </div>
-        <div class="card" style="margin:0;background:var(--surface-2)">
-          <span class="badge">HYSA + Dividends</span>
-          <h3>DiviFlow — $100/Week Goal Planner</h3>
-          <p class="muted">Reverse-calculate exact capital for $100/wk to $1,000/day with DRIP compounding &amp; FDIC/FSCS checks.</p>
-          <a class="btn btn-sm" href="apps/passive-income-planner.html">Launch DiviFlow →</a>
-        </div>
-        <div class="card" style="margin:0;background:var(--surface-2)">
-          <span class="badge green">AI POD Studio</span>
-          <h3>PD-POD — Public Domain Print Studio</h3>
-          <p class="muted">Generate copyright-safe SVG designs, Etsy SEO tags, and 30% margin targets from 12 Public Domain classics.</p>
-          <a class="btn btn-sm" href="apps/public-domain-pod-studio.html">Launch PD-POD Studio →</a>
-        </div>
-      </div>
-    </section>
-
-    {render_ad_slot(cfg, "home-mid")}
-
-    <section class="card">
-      <h2>High-Yield Savings (HYSA) Interest Calculators (24 Scenarios)</h2>
-      <div class="pill-list">{hysa_links}</div>
-    </section>
-
-    <section class="card">
-      <h2>Dividend ETF Passive Income Reverse Calculators (24 Scenarios)</h2>
-      <div class="pill-list">{div_links}</div>
-    </section>
-
-    <section class="card">
-      <h2>Commercial NNN vs Residential Cash Flow Comparisons (24 Scenarios)</h2>
-      <div class="pill-list">{prop_links}</div>
-    </section>
-
-    <section class="card">
-      <h2>Copyright-Safe Public Domain POD Blueprints (12 Niches)</h2>
-      <div class="pill-list">{pod_links}</div>
-    </section>
-
-    <section class="card">
-      <h2>B2B Micro-SaaS MRR &amp; Subscriber Calculators (20 Scenarios)</h2>
-      <div class="pill-list">{saas_links}</div>
-    </section>
-    """
+{head(HERO_H1, "Enter a balance, a yield or a price and get the result right away. Every page shows its assumptions, and tax is included where it applies.")}
+<div class="card-grid card-grid--compact">{cards}</div>
+<section class="sec" aria-labelledby="pop-t"><h2 id="pop-t">Popular calculators</h2>{link_list(popular, "Popular calculators")}</section>
+{template_pack_html(cfg)}
+{source_note(fx_note(market))}"""
 
     about_body = f"""
-    <section class="card">
-      <h1>About WealthStack Studio</h1>
-      <p>WealthStack Studio is an automated open-access suite of financial calculators, public-domain Print-on-Demand generators, and client-side B2B micro-applications built to help independent operators and investors model realistic passive income unit economics.</p>
-      <p>Exchange rates are refreshed daily via the European Central Bank / Frankfurter open data feed ({market['fx_date']}). All interactive B2B tools store user records exclusively in your local browser storage for maximum privacy.</p>
-    </section>
-    """
+{head("About WealthStack", "WealthStack is a set of savings, dividend, rental and subscription calculators in English, run by FinToolLab.")}
+<section class="sec prose"><h2>What you will find here</h2>
+<p>Each calculator shows the formula it uses and labels example assumptions. The browser apps keep your data on your own device. Exchange rates come from the European Central Bank reference rates when the daily update succeeds; otherwise pages say that example values are shown.</p>
+<p>Questions or corrections: use the <a href="/contact.html">contact page</a>.</p></section>"""
 
     privacy_body = f"""
-    <section class="card">
-      <h1>Privacy Policy</h1>
-      <p><strong>Local-First Data Storage:</strong> Our interactive tools (including Clutch Driving Instructor Manager) save your entries solely in your browser's <code>localStorage</code>. We do not transmit or store your student lists, financial inputs, or personal records on external servers.</p>
-      <p><strong>Advertising &amp; Cookies:</strong> This site uses Google AdSense (<code>{html.escape(cfg.adsense_client_id)}</code>) to serve relevant advertisements. Third-party vendors, including Google, use cookies to serve ads based on prior visits. You may opt out of personalized advertising via Google Ad Settings.</p>
-      <p>Contact: {html.escape(cfg.contact_email)}</p>
-    </section>
-    """
+{head("Privacy policy", "This page explains what data WealthStack stores and which third parties may set cookies.")}
+<section class="sec prose"><h2>Data in the apps</h2>
+<p>The apps save what you type only in your browser's local storage. We do not send learner lists, financial inputs or other records to a server.</p>
+<h2>Advertising and analytics</h2>
+<p>This site may show Google AdSense ads ({esc(cfg.adsense_client_id) or "not configured"}). Google and its partners may use cookies to show ads based on earlier visits. You can turn off personalized ads in Google's ad settings.</p>
+<p>Contact: <a href="/contact.html">contact page</a>.</p></section>"""
 
-    disclaimer_body = """
-    <section class="card">
-      <h1>Financial &amp; Legal Disclaimer</h1>
-      <p>All calculators, cash-flow models, dividend projections, and Public Domain POD checklists on WealthStack Studio are provided strictly for educational and illustrative purposes. Nothing on this website constitutes regulated financial, investment, tax, or legal advice.</p>
-      <p>When investing in stocks, ETFs, or real estate, your capital is at risk and past performance does not guarantee future returns. For Print-on-Demand sellers, always verify active trademarks separately from expired copyrights before listing products on commercial marketplaces.</p>
-    </section>
-    <section class="card" id="affiliate">
-      <h2>Affiliate Disclosure</h2>
-      <p>Some links on this site may be affiliate links. If you buy through them, we may earn a commission at no extra cost to you. Affiliate links are always labeled with this disclosure right above the link, and a partner never changes how a calculator works or what it shows.</p>
-      <p>The CSV template download is a free file published from this site's own repository. It is not an affiliate offer.</p>
-    </section>
-    """
+    disclaimer_body = f"""
+{head("Financial and legal disclaimer", "WealthStack pages are for education and do not give financial, tax or legal advice.")}
+<section class="sec prose"><h2>Calculators</h2>
+<p>Results depend on the assumptions shown on each page. When you invest in funds, stocks or property, your money is at risk and past returns do not predict future ones. Public-domain guides summarize copyright status and do not replace a trademark search.</p></section>
+<section class="sec prose" id="affiliate"><h2>Affiliate Disclosure</h2>
+<p>Some links on this site may be affiliate links. If you buy through them, we may earn a commission at no extra cost to you. Affiliate links always carry this disclosure right above the link, and a partner never changes how a calculator works or what it shows.</p>
+<p>The CSV template download is a free file published from this site's own repository. It is not an affiliate offer.</p></section>"""
 
-    terms_body = """
-    <section class="card">
-      <h1>Terms of Use</h1>
-      <p>All web apps and calculators on WealthStack Studio are provided "as is" without warranty of any kind. Users are solely responsible for backing up local browser data using the provided JSON export controls and independently verifying financial or legal calculations before making decisions.</p>
-    </section>
-    """
+    terms_body = f"""
+{head("Terms of use", "Use the calculators and apps as they are, and check results before you act on them.")}
+<section class="sec prose"><h2>Using the apps</h2>
+<p>The apps and calculators are provided without warranty. You are responsible for backing up browser data with the export buttons and for checking financial or legal results before you make a decision.</p></section>"""
 
     return [
-        ("index.html", render_page(cfg, "index.html", "Free AI Micro-SaaS Apps & 2027 Passive Income Calculators", "113+ free browser-based B2B micro-SaaS tools, HYSA, Dividend ETF, Commercial NNN real estate, and Public Domain POD calculators.", index_body, market["updated_date"])),
-        ("about.html", render_page(cfg, "about.html", "About WealthStack Studio", "About our automated financial calculators and client-side B2B Micro-SaaS tools.", about_body, market["updated_date"])),
-        ("privacy.html", render_page(cfg, "privacy.html", "Privacy Policy", "Privacy policy covering local-first browser storage and Google AdSense disclosures.", privacy_body, market["updated_date"])),
-        ("disclaimer.html", render_page(cfg, "disclaimer.html", "Financial & Legal Disclaimer", "Educational disclaimer for passive income calculators and Public Domain POD guides.", disclaimer_body, market["updated_date"])),
-        ("terms.html", render_page(cfg, "terms.html", "Terms of Use", "Terms of use for WealthStack Studio free web applications.", terms_body, market["updated_date"])),
+        ("index.html", render_page(cfg, "index.html", "Savings, dividend and rental calculators",
+                                   "See how much your savings, dividends and rentals earn after tax. Enter a balance, yield or price; "
+                                   "each page shows its assumptions.", index_body, kind="home")),
+        ("about.html", render_page(cfg, "about.html", "About WealthStack", "Who runs WealthStack and how the calculators and apps work.",
+                                   about_body, kind="legal")),
+        ("privacy.html", render_page(cfg, "privacy.html", "Privacy policy", "What WealthStack stores in your browser and which cookies ads may set.",
+                                     privacy_body, kind="legal")),
+        ("disclaimer.html", render_page(cfg, "disclaimer.html", "Financial and legal disclaimer",
+                                        "WealthStack calculators are for education, not financial, tax or legal advice. Affiliate disclosure.",
+                                        disclaimer_body, kind="legal")),
+        ("terms.html", render_page(cfg, "terms.html", "Terms of use", "Terms for using the WealthStack calculators and browser apps.",
+                                   terms_body, kind="legal")),
     ]

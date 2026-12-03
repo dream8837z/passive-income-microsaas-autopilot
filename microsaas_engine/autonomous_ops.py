@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import SiteConfig
-from .templates import render_ad_slot, render_page
+from .templates import base_path, render_page
 
 KST = timezone(timedelta(hours=9))
 
@@ -254,46 +254,46 @@ def evolve_daily_market_brief(cfg: SiteConfig, market: dict[str, Any]) -> tuple[
         encoding="utf-8",
     )
 
-    rel = "apps/autonomous-market-brief.html"
-    title = f"Autonomous Daily Passive Income & FX Regime Brief ({updated})"
-    desc = (
-        f"Auto-evolved daily passive income brief ({updated}): USD/KRW {krw:,.0f}, "
-        f"HYSA yield spread +{hysa_spread:.2f}%, Commercial NNN cap spread +{nnn_spread:.2f}%."
-    )
-    rows_html = "".join(
-        f"<tr><td>{html.escape(c['date'])}</td><td>{c['usd_krw']:,.1f}</td><td>{c['usd_gbp']:.4f}</td>"
-        f"<td>+{c['hysa_spread_pct']:.2f}%</td><td>{html.escape(c['fx_regime'])}</td></tr>"
-        for c in reversed(history[-7:])
-    )
+    rel = "apps/autonomous-market-brief.html"   # URL kept (public URL, plan 0 rule 3); visible copy is plain (M-07)
+    live = market["fx_source"] == "live_frankfurter_ecb_api"
+    bp = base_path(cfg)
+    if live:
+        title = f"US dollar exchange rates on {market['fx_date']}"
+        rate_note = (f"Exchange rates: European Central Bank reference rates for {html.escape(market['fx_date'])}, "
+                     'via the <a href="https://www.frankfurter.app/">Frankfurter open API</a>.')
+        lead = (f"One US dollar bought {krw:,.1f} won, {gbp:.4f} pounds and {eur:.4f} euro at the European Central Bank "
+                f"reference rate for {html.escape(market['fx_date'])}. See what that means for dollar savings below.")
+    else:
+        title = "US dollar exchange rates and savings note"
+        rate_note = "Exchange rates: example values, not today's rates (the daily update did not run for this build)."
+        lead = ("The rates below are example values, not today's rates. Use them to see how a dollar balance converts, "
+                "then check a live source before you move money.")
+    desc = (f"How the dollar exchange rate changes what US savings interest is worth in won, pounds and euro. "
+            f"Savings rate gap: {hysa_spread:.2f} percentage points over the average account.")
+    interest = 10_000 * bm["us_top_hysa_apy"] / 100
+    direction = ("The dollar is strong against the won (1,380 or more), so dollar interest converts to more won than usual."
+                 if krw >= 1380 else
+                 "The dollar is weaker against the won (1,300 or less), so dollar interest converts to fewer won than usual."
+                 if krw <= 1300 else
+                 "The won rate is between 1,300 and 1,380, close to its recent middle range.")
     body = f"""
-    <section class="hero">
-      <span class="badge green">Bounded Self-Evolution Engine • Cycle #{len(history)} • {html.escape(updated)}</span>
-      <h1>{html.escape(title)}</h1>
-      <p class="muted">Automatically synthesized every day by our self-healing pipeline using live European Central Bank FX data ({html.escape(market['fx_date'])}) and verified passive income yield benchmarks.</p>
-    </section>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Live USD / KRW</div><div class="kpi-val acc">₩{krw:,.1f}</div></div>
-      <div class="kpi"><div class="kpi-label">Live USD / GBP / EUR</div><div class="kpi-val">£{gbp:.4f} / €{eur:.4f}</div></div>
-      <div class="kpi"><div class="kpi-label">HYSA Advantage vs 0.38%</div><div class="kpi-val pos">+{hysa_spread:.2f}% APY</div></div>
-      <div class="kpi"><div class="kpi-label">NNN Cap vs 7% Mortgage</div><div class="kpi-val pos">+{nnn_spread:.2f}%</div></div>
+    <header class="page-head"><h1>{html.escape(title)}</h1><p class="lead">{lead}</p></header>
+    <div class="kpi-grid" role="list">
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to KRW</span><span class="kpi-val">₩{krw:,.1f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to GBP</span><span class="kpi-val">£{gbp:.4f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to EUR</span><span class="kpi-val">€{eur:.4f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Savings rate gap</span><span class="kpi-val">{hysa_spread:.2f}%p</span></div>
     </div>
-
-    <div class="alert success">
-      <strong>Today's Autonomous Regime Diagnosis:</strong> {html.escape(fx_regime)}
-    </div>
-
-    {render_ad_slot(cfg, "evolution-brief")}
-
-    <section class="card">
-      <h2>Recent Self-Evolution Ledger (Last 7 Cycles)</h2>
-      <table>
-        <thead><tr><th>Date</th><th>USD/KRW</th><th>USD/GBP</th><th>HYSA Spread</th><th>Detected Regime</th></tr></thead>
-        <tbody>{rows_html}</tbody>
-      </table>
+    <section class="sec prose" aria-labelledby="w-t"><h2 id="w-t">What this means for dollar savings</h2>
+      <p>{direction}</p>
+      <p>A {bm['us_top_hysa_apy']:.2f}% APY on $10,000 pays about ${interest:,.0f} a year before tax, which is about ₩{interest * krw:,.0f} at the rate above. The APY is an example assumption, not a quote from any bank.</p>
+      <p>Change the balance, rate and tax yourself in the <a href="{bp}/hysa/">savings interest calculators</a> or the <a href="{bp}/apps/passive-income-planner.html">DiviFlow planner</a>.</p>
     </section>
+    <p class="source-note">{rate_note} Savings and mortgage benchmarks are example values.</p>
     """
-    return rel, render_page(cfg, rel, title, desc, body, updated), cycle_entry
+    related = [("Savings interest calculator", f"{bp}/hysa/"), ("DiviFlow income planner", f"{bp}/apps/passive-income-planner.html"),
+               ("Dividend income calculator", f"{bp}/dividend/")]
+    return rel, render_page(cfg, rel, title, desc, body, kind="article", related=related, crumb_title="Exchange rate note"), cycle_entry
 
 
 def self_heal_github_workflows(gh_token: str, repos: list[str]) -> list[str]:
