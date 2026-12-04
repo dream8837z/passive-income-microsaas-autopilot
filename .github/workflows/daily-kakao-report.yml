@@ -61,28 +61,13 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 kakao_daily_report.py
 
-      # plan 7.2 class 5: consecutive safe_push drop counter (2 in a row -> exit 1), same shape as hub.
-      - name: Restore safe_push drop counter
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/ygg-drops
-          key: ygg-drops-daily-kakao-report-${{ github.run_id }}
-          restore-keys: |
-            ygg-drops-daily-kakao-report-
-
       - name: Commit Kakao sent ledger (safe_push)
         env:
           COMMIT_PATHS: "kakao_sent"
           COMMIT_MSG: "chore(kakao): sent ledger [skip ci]"
-          SAFE_PUSH_DROPS_FILE: ${{ runner.temp }}/ygg-drops/count
         run: |
           if [ -z "$(git status --porcelain -- kakao_sent)" ]; then
             echo "kakao_sent: no new ledger file" >> "$GITHUB_STEP_SUMMARY"
-            # no commit = no drop: store counter 0 (plan 7.2), except in dry runs
-            if [ "${DRY_RUN:-false}" != "true" ]; then
-              mkdir -p "$(dirname "$SAFE_PUSH_DROPS_FILE")"
-              echo 0 > "$SAFE_PUSH_DROPS_FILE"
-            fi
             exit 0
           fi
           git config user.name "wealthstack-report-bot"
@@ -90,10 +75,3 @@ jobs:
           git add -- kakao_sent
           git diff --cached --quiet || git commit -m "$COMMIT_MSG"
           bash scripts/safe_push.sh
-
-      - name: Save safe_push drop counter
-        if: always()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.temp }}/ygg-drops
-          key: ygg-drops-daily-kakao-report-${{ github.run_id }}

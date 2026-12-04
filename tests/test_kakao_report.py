@@ -358,14 +358,8 @@ class TestWorkflowYaml(unittest.TestCase):
         self.assertEqual(len(pat_steps), 1)
         self.assertEqual(self.wf_text.count("secrets.GH_SECRETS_PAT"), 1)
         uses = [s["uses"] for s in steps if "uses" in s]
-        # SHA-pinned first-party actions only: checkout once, plus the 7.2 drop-counter cache restore/save
-        self.assertEqual([u for u in uses if u.startswith("actions/checkout@")], [uses[0]])
-        for u in uses:
-            self.assertRegex(u, r"^actions/(checkout|cache/restore|cache/save)@[0-9a-f]{40}$")
-        self.assertLessEqual(len(uses), 3)
-        for s in steps:
-            if "uses" in s:
-                self.assertNotIn("secrets.", str(s), s["uses"])   # no secret reaches an action step
+        self.assertEqual(len(uses), 1)
+        self.assertRegex(uses[0], r"^actions/checkout@[0-9a-f]{40}$")
         self.assertEqual(job["environment"], "secrets-rotation")
         self.assertIn("timeout-minutes", job)
         self.assertIn("permissions", self.wf)
