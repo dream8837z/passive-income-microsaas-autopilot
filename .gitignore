@@ -7,3 +7,6 @@ kakao_daily.log
 dist/
 data/live_cache.json
 .DS_Store
+data/evolution_ledger.json
+data/page_hashes.json
+data/deprecated_until.json

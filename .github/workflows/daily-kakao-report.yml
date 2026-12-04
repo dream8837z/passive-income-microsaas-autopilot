@@ -1,26 +1,77 @@
-name: Daily 18:00 KST KakaoTalk Automated Status Report
+name: Daily Kakao ops report
 
+# WS-4 single Kakao sender for all six repositories (plan 7.3, M-01/M-02/M-03).
+# 09:17 UTC (18:17 KST), off the top of the hour (M-17).
 on:
   schedule:
-    # 매일 오후 6시 / 18:00 KST (09:00 UTC) 클라우드 무인 카카오톡 리포트 발송 (PC 꺼져 있어도 동작)
-    - cron: "0 9 * * *"
+    - cron: "17 9 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true = collect and summarize only (no Kakao, no rerun, no issue, no push)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write   # append-only kakao_sent/ ledger via scripts/safe_push.sh
+  issues: write     # autopilot-alert issue in this repository
+  actions: read
+  checks: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   send-kakao-report:
+    if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: secrets-rotation
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          python-version: "3.12"
+          fetch-depth: 0
 
-      - name: Check all 3 pipelines (713 pages) & send KakaoTalk report
+      - name: Validate inputs
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          case "${DRY_RUN_INPUT:-false}" in
+            true|false) ;;
+            *) echo "::error::dry_run must be true or false"; exit 1 ;;
+          esac
+          echo "DRY_RUN=${DRY_RUN_INPUT:-false}" >> "$GITHUB_ENV"
+
+      - name: Install PyNaCl (secret rotation)
+        continue-on-error: true
+        run: python3 -m pip install --user "pynacl==1.5.0"
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Collect six repos, rotate Kakao token, send one Kakao message
         env:
           KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
           KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
           KAKAO_REFRESH_TOKEN: ${{ secrets.KAKAO_REFRESH_TOKEN }}
+          GH_SECRETS_PAT: ${{ secrets.GH_SECRETS_PAT }}
+          GH_READ_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 kakao_daily_report.py
+
+      - name: Commit Kakao sent ledger (safe_push)
+        env:
+          COMMIT_PATHS: "kakao_sent"
+          COMMIT_MSG: "chore(kakao): sent ledger [skip ci]"
+        run: |
+          if [ -z "$(git status --porcelain -- kakao_sent)" ]; then
+            echo "kakao_sent: no new ledger file" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "wealthstack-report-bot"
+          git config user.email "wealthstack-report-bot@users.noreply.github.com"
+          git add -- kakao_sent
+          git diff --cached --quiet || git commit -m "$COMMIT_MSG"
+          bash scripts/safe_push.sh

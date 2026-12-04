@@ -5,9 +5,13 @@ on:
     branches:
       - main
   schedule:
-    # 매일 4회 (04:30, 10:30, 16:30, 22:30 KST) 고빈도 환율 동기화 · 자율 진화 · 배포
-    - cron: "30 1,7,13,19 * * *"
+    # once a day at 07:41 KST (M-17, plan W list); content changes still deploy on push
+    - cron: "41 22 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -16,7 +20,9 @@ permissions:
 
 jobs:
   build-and-audit:
+    if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,19 +32,32 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Restore page content hashes (R-16 lastmod)
+        uses: actions/cache@v4
+        with:
+          path: data/page_hashes.json
+          key: pseo-hashes-${{ github.run_id }}
+          restore-keys: pseo-hashes-
+
       - name: Run unit & integration tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Fetch live FX, build 113-page Micro-SaaS & pSEO site, run SEO audit
+      - name: Fetch FX, build the WealthStack site, run the SEO audit
         env:
           DRY_RUN: "false"
           SITE_URL: "https://dream8837z.github.io/passive-income-microsaas-autopilot"
           ADSENSE_CLIENT_ID: ${{ secrets.ADSENSE_CLIENT_ID || 'ca-pub-9014872001634608' }}
-          AFFILIATE_HYSA_URL: ${{ secrets.AFFILIATE_HYSA_URL }}
-          AFFILIATE_BROKER_URL: ${{ secrets.AFFILIATE_BROKER_URL }}
-          AFFILIATE_POD_URL: ${{ secrets.AFFILIATE_POD_URL }}
-          AFFILIATE_PROPERTY_URL: ${{ secrets.AFFILIATE_PROPERTY_URL }}
-          GUMROAD_PRODUCT_URL: ${{ secrets.GUMROAD_PRODUCT_URL }}
+          ENABLE_INDEXNOW: "false"
+          ENABLE_X_AUTOPOST: "false"
+          PAGE_HASHES_PATH: data/page_hashes.json
+          # US-only affiliate networks (R-12); empty values render no affiliate box
+          AFFILIATE_US_HYSA: ${{ secrets.AFFILIATE_US_HYSA }}
+          AFFILIATE_US_BROKER: ${{ secrets.AFFILIATE_US_BROKER }}
+          AFFILIATE_US_POD: ${{ secrets.AFFILIATE_US_POD }}
+          AFFILIATE_US_PROPERTY: ${{ secrets.AFFILIATE_US_PROPERTY }}
+          TEMPLATE_PACK_URL: ${{ vars.TEMPLATE_PACK_URL }}
+          GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
+          ADSENSE_SLOT_CONTENT: ${{ vars.ADSENSE_SLOT_CONTENT }}
         run: python3 -m microsaas_engine run
 
       - name: Upload GitHub Pages artifact
@@ -48,7 +67,9 @@ jobs:
 
   deploy-pages:
     needs: build-and-audit
+    if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

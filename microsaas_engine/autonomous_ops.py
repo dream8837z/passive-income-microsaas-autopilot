@@ -14,18 +14,16 @@ from pathlib import Path
 from typing import Any
 
 from .config import SiteConfig
-from .templates import render_ad_slot, render_page
+from .templates import base_path, render_page
 
 KST = timezone(timedelta(hours=9))
 
-EXPANDED_GOOGLE_SCOPES = (
-    "https://www.googleapis.com/auth/youtube.upload",
-    "https://www.googleapis.com/auth/youtube.force-ssl",
-    "https://www.googleapis.com/auth/blogger",
-    "https://www.googleapis.com/auth/gmail.send",
-    "https://www.googleapis.com/auth/webmasters",
-    "https://www.googleapis.com/auth/indexing",
-)
+# M-06 scope reduction: this repository only ever publishes to Blogger. YouTube, Gmail, Search Console
+# and Indexing scopes are not requested here (YouTube belongs to ytshorts/hub, plan section 7.4).
+BLOGGER_SCOPE = "https://www.googleapis.com/auth/blogger"
+EXPANDED_GOOGLE_SCOPES = (BLOGGER_SCOPE,)
+BLOGGER_MIN_CHARS = 600
+BLOGGER_LABEL_PREFIX = "ref-wealthstack-"
 
 
 def request_with_retry(
@@ -100,7 +98,7 @@ def verify_google_oauth_auto_login(
 
 
 def build_expanded_gmail_oauth_url(client_id: str, redirect_uri: str = "http://localhost:8080/") -> str:
-    """Build 1-click Google OAuth2 consent URL for expanding Gmail/Blogger/Indexing scopes."""
+    """Google OAuth2 consent URL limited to the Blogger scope (name kept for compatibility)."""
     params = urllib.parse.urlencode(
         {
             "client_id": client_id,
@@ -114,24 +112,97 @@ def build_expanded_gmail_oauth_url(client_id: str, redirect_uri: str = "http://l
     return f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
 
 
-def publish_to_google_blogger_if_enabled(access_token: str, blog_id: str, title: str, html_body: str) -> dict[str, Any]:
-    """Auto-publish daily brief to Google Blogger when blogger scope & BLOGGER_BLOG_ID are present."""
-    if not (access_token and blog_id):
-        return {"published": False, "reason": "blogger_not_configured"}
-    url = f"https://www.googleapis.com/blogger/v3/blogs/{blog_id}/posts/"
-    payload = json.dumps({"kind": "blogger#post", "title": title, "content": html_body}).encode("utf-8")
+def _visible_text(html_body: str) -> str:
+    import re
+
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html_body)).strip()
+
+
+def _blogger_http(method: str, url: str, access_token: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url,
-        data=payload,
-        method="POST",
+        data=data,
+        method=method,
         headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
     )
+    status, raw = request_with_retry(req, retries=2)
+    return status, json.loads(raw.decode("utf-8") or "{}")
+
+
+def publish_to_google_blogger_if_enabled(
+    access_token: str,
+    blog_id: str,
+    title: str,
+    html_body: str,
+    date_kst: str | None = None,
+    ledger_dir: Path | None = None,
+    http: Any = None,
+) -> dict[str, Any]:
+    """Publish at most one Blogger post per KST day (M-06).
+
+    Gates, in order: `ENABLE_BLOGGER_PUBLISH=true`, credentials, visible text >= 600 chars,
+    local ledger `<ledger_dir>/blogger_published/<date>.json`, then a live lookup of today's posts for
+    the `ref-wealthstack-YYYYMMDD` label. A failed lookup means no publish (fail-closed).
+    """
+    if os.environ.get("ENABLE_BLOGGER_PUBLISH", "false").strip().lower() != "true":
+        return {"published": False, "reason": "disabled"}
+    if not (access_token and blog_id):
+        return {"published": False, "reason": "blogger_not_configured"}
+    if len(_visible_text(html_body)) < BLOGGER_MIN_CHARS:
+        return {"published": False, "reason": "too_short"}
+    day = date_kst or datetime.now(KST).strftime("%Y-%m-%d")
+    label = BLOGGER_LABEL_PREFIX + day.replace("-", "")
+    ledger_file = (ledger_dir / "blogger_published" / f"{day}.json") if ledger_dir else None
+    if ledger_file is not None and ledger_file.exists():
+        return {"published": False, "reason": "already_published_today"}
+    call = http or (lambda m, u, b=None: _blogger_http(m, u, access_token, b))
+    base = f"https://www.googleapis.com/blogger/v3/blogs/{urllib.parse.quote(blog_id, safe='')}/posts"
+    query = urllib.parse.urlencode(
+        {"startDate": f"{day}T00:00:00+09:00", "fetchBodies": "false", "maxResults": "50", "status": "live"}
+    )
     try:
-        status, raw = request_with_retry(req, retries=2)
-        res = json.loads(raw.decode("utf-8"))
-        return {"published": status in (200, 201), "url": res.get("url", "")}
-    except Exception as e:
-        return {"published": False, "reason": str(e)}
+        status, listing = call("GET", f"{base}?{query}")
+        if status != 200 or not isinstance(listing, dict):
+            return {"published": False, "reason": "lookup_failed"}
+        items = listing.get("items") or []
+        if not isinstance(items, list):
+            return {"published": False, "reason": "lookup_failed"}
+        if any(label in (it.get("labels") or []) for it in items if isinstance(it, dict)):
+            return {"published": False, "reason": "already_published_today"}
+    except Exception as e:  # noqa: BLE001 - only the class name is reported
+        return {"published": False, "reason": f"lookup_failed:{e.__class__.__name__}"}
+    try:
+        status, res = call("POST", f"{base}/", {"kind": "blogger#post", "title": title, "content": html_body, "labels": [label]})
+    except urllib.error.HTTPError as e:
+        return {"published": False, "reason": f"http_{e.code}"}
+    except Exception as e:  # noqa: BLE001
+        return {"published": False, "reason": e.__class__.__name__}
+    ok = status in (200, 201)
+    if ok and ledger_file is not None:
+        ledger_file.parent.mkdir(parents=True, exist_ok=True)
+        ledger_file.write_text(json.dumps({"date": day, "label": label, "url": res.get("url", "")}), encoding="utf-8")
+    return {"published": ok, "url": res.get("url", "") if ok else "", "reason": "" if ok else f"http_{status}"}
+
+
+def build_blogger_brief_html(cfg: SiteConfig, market: dict[str, Any], brief_rel: str) -> str:
+    """Daily FX note for Blogger. Built only from the live ECB feed; benchmarks are labeled as assumptions."""
+    fx = market["fx_rates"]
+    bm = market["benchmarks"]
+    link = f"{cfg.site_url}/{brief_rel}"
+    return (
+        f"<p>Reference exchange rates published by the European Central Bank for {html.escape(market['fx_date'])}: "
+        f"1 US dollar = {fx.get('KRW', 0):,.1f} Korean won, {fx.get('EUR', 0):.4f} euro and {fx.get('GBP', 0):.4f} pound sterling "
+        f"(source: Frankfurter open API, which republishes ECB reference rates once per business day).</p>"
+        f"<p>Why this matters for savers: if you hold US dollar savings and spend in won, euro or pounds, the conversion rate changes "
+        f"what your interest is worth at home. A {bm['us_top_hysa_apy']:.2f}% APY on a $10,000 balance pays about "
+        f"${10_000 * bm['us_top_hysa_apy'] / 100:,.0f} a year before tax; at today's rate that is about "
+        f"{10_000 * bm['us_top_hysa_apy'] / 100 * fx.get('KRW', 0):,.0f} won. The APY here is an example assumption, "
+        f"not a quote from any bank, so check the current rate with your bank before you decide.</p>"
+        f"<p>The calculators on WealthStack let you change the balance, rate and currency yourself and show the result after tax "
+        f"assumptions you choose. Open today's brief and the savings calculators here: <a href=\"{html.escape(link)}\">{html.escape(link)}</a>.</p>"
+        f"<p>This note is for education only and is not financial advice.</p>"
+    )
 
 
 def evolve_daily_market_brief(cfg: SiteConfig, market: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
@@ -183,82 +254,63 @@ def evolve_daily_market_brief(cfg: SiteConfig, market: dict[str, Any]) -> tuple[
         encoding="utf-8",
     )
 
-    rel = "apps/autonomous-market-brief.html"
-    title = f"Autonomous Daily Passive Income & FX Regime Brief ({updated})"
-    desc = (
-        f"Auto-evolved daily passive income brief ({updated}): USD/KRW {krw:,.0f}, "
-        f"HYSA yield spread +{hysa_spread:.2f}%, Commercial NNN cap spread +{nnn_spread:.2f}%."
-    )
-    rows_html = "".join(
-        f"<tr><td>{html.escape(c['date'])}</td><td>{c['usd_krw']:,.1f}</td><td>{c['usd_gbp']:.4f}</td>"
-        f"<td>+{c['hysa_spread_pct']:.2f}%</td><td>{html.escape(c['fx_regime'])}</td></tr>"
-        for c in reversed(history[-7:])
-    )
+    rel = "apps/autonomous-market-brief.html"   # URL kept (public URL, plan 0 rule 3); visible copy is plain (M-07)
+    live = market["fx_source"] == "live_frankfurter_ecb_api"
+    bp = base_path(cfg)
+    if live:
+        title = f"US dollar exchange rates on {market['fx_date']}"
+        rate_note = (f"Exchange rates: European Central Bank reference rates for {html.escape(market['fx_date'])}, "
+                     'via the <a href="https://www.frankfurter.app/">Frankfurter open API</a>.')
+        lead = (f"One US dollar bought {krw:,.1f} won, {gbp:.4f} pounds and {eur:.4f} euro at the European Central Bank "
+                f"reference rate for {html.escape(market['fx_date'])}. See what that means for dollar savings below.")
+    else:
+        title = "US dollar exchange rates and savings note"
+        rate_note = "Exchange rates: example values, not today's rates (the daily update did not run for this build)."
+        lead = ("The rates below are example values, not today's rates. Use them to see how a dollar balance converts, "
+                "then check a live source before you move money.")
+    desc = (f"How the dollar exchange rate changes what US savings interest is worth in won, pounds and euro. "
+            f"Savings rate gap: {hysa_spread:.2f} percentage points over the average account.")
+    interest = 10_000 * bm["us_top_hysa_apy"] / 100
+    direction = ("The dollar is strong against the won (1,380 or more), so dollar interest converts to more won than usual."
+                 if krw >= 1380 else
+                 "The dollar is weaker against the won (1,300 or less), so dollar interest converts to fewer won than usual."
+                 if krw <= 1300 else
+                 "The won rate is between 1,300 and 1,380, close to its recent middle range.")
     body = f"""
-    <section class="hero">
-      <span class="badge green">Bounded Self-Evolution Engine • Cycle #{len(history)} • {html.escape(updated)}</span>
-      <h1>{html.escape(title)}</h1>
-      <p class="muted">Automatically synthesized every day by our self-healing pipeline using live European Central Bank FX data ({html.escape(market['fx_date'])}) and verified passive income yield benchmarks.</p>
-    </section>
-
-    <div class="kpi-grid">
-      <div class="kpi"><div class="kpi-label">Live USD / KRW</div><div class="kpi-val acc">₩{krw:,.1f}</div></div>
-      <div class="kpi"><div class="kpi-label">Live USD / GBP / EUR</div><div class="kpi-val">£{gbp:.4f} / €{eur:.4f}</div></div>
-      <div class="kpi"><div class="kpi-label">HYSA Advantage vs 0.38%</div><div class="kpi-val pos">+{hysa_spread:.2f}% APY</div></div>
-      <div class="kpi"><div class="kpi-label">NNN Cap vs 7% Mortgage</div><div class="kpi-val pos">+{nnn_spread:.2f}%</div></div>
+    <header class="page-head"><h1>{html.escape(title)}</h1><p class="lead">{lead}</p></header>
+    <div class="kpi-grid" role="list">
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to KRW</span><span class="kpi-val">₩{krw:,.1f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to GBP</span><span class="kpi-val">£{gbp:.4f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">USD to EUR</span><span class="kpi-val">€{eur:.4f}</span></div>
+      <div class="kpi" role="listitem"><span class="kpi-label">Savings rate gap</span><span class="kpi-val">{hysa_spread:.2f}%p</span></div>
     </div>
-
-    <div class="alert success">
-      <strong>Today's Autonomous Regime Diagnosis:</strong> {html.escape(fx_regime)}
-    </div>
-
-    {render_ad_slot(cfg, "evolution-brief")}
-
-    <section class="card">
-      <h2>Recent Self-Evolution Ledger (Last 7 Cycles)</h2>
-      <table>
-        <thead><tr><th>Date</th><th>USD/KRW</th><th>USD/GBP</th><th>HYSA Spread</th><th>Detected Regime</th></tr></thead>
-        <tbody>{rows_html}</tbody>
-      </table>
+    <section class="sec prose" aria-labelledby="w-t"><h2 id="w-t">What this means for dollar savings</h2>
+      <p>{direction}</p>
+      <p>A {bm['us_top_hysa_apy']:.2f}% APY on $10,000 pays about ${interest:,.0f} a year before tax, which is about ₩{interest * krw:,.0f} at the rate above. The APY is an example assumption, not a quote from any bank.</p>
+      <p>Change the balance, rate and tax yourself in the <a href="{bp}/hysa/">savings interest calculators</a> or the <a href="{bp}/apps/passive-income-planner.html">DiviFlow planner</a>.</p>
     </section>
+    <p class="source-note">{rate_note} Savings and mortgage benchmarks are example values.</p>
     """
-    return rel, render_page(cfg, rel, title, desc, body, updated), cycle_entry
+    related = [("Savings interest calculator", f"{bp}/hysa/"), ("DiviFlow income planner", f"{bp}/apps/passive-income-planner.html"),
+               ("Dividend income calculator", f"{bp}/dividend/")]
+    return rel, render_page(cfg, rel, title, desc, body, kind="article", related=related, crumb_title="Exchange rate note"), cycle_entry
 
 
 def self_heal_github_workflows(gh_token: str, repos: list[str]) -> list[str]:
-    """Inspect latest workflow runs across all repos and auto-retrigger any failed workflow."""
+    """Re-run failed jobs of the latest completed run once per run_id (M-03). See gh_ops.rerun_failed_once."""
+    from .gh_ops import GitHubClient, latest_completed_run, rerun_failed_once
+
     healed: list[str] = []
     if not gh_token:
         return healed
+    gh = GitHubClient(gh_token)
     for repo in repos:
-        url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=1"
-        req = urllib.request.Request(
-            url,
-            headers={"Authorization": f"Bearer {gh_token}", "User-Agent": "SelfHealer/2.0"},
-        )
-        try:
-            _, raw = request_with_retry(req, retries=2)
-            runs = json.loads(raw.decode("utf-8")).get("workflow_runs", [])
-            if not runs:
-                continue
-            latest = runs[0]
-            if latest.get("status") == "completed" and latest.get("conclusion") in ("failure", "cancelled", "timed_out"):
-                wf_id = latest.get("workflow_id")
-                dreq = urllib.request.Request(
-                    f"https://api.github.com/repos/{repo}/actions/workflows/{wf_id}/dispatches",
-                    data=json.dumps({"ref": "main"}).encode("utf-8"),
-                    method="POST",
-                    headers={
-                        "Authorization": f"Bearer {gh_token}",
-                        "Accept": "application/vnd.github+json",
-                        "Content-Type": "application/json",
-                        "User-Agent": "SelfHealer/2.0",
-                    },
-                )
-                urllib.request.urlopen(dreq, timeout=10)
-                healed.append(f"retriggered:{repo}#{latest.get('run_number')}")
-        except Exception:
+        run = latest_completed_run(gh, repo)
+        if run is None:
             continue
+        res = rerun_failed_once(gh, repo, run)
+        if res == "rerun_requested":
+            healed.append(f"rerun:{repo}#{run.get('run_number')}")
     return healed
 
 

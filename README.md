@@ -1,13 +1,12 @@
-# WealthStack Studio — Passive Income & Vibe-Coded B2B Micro-SaaS Autopilot
+# WealthStack: savings, dividend and rental calculators
 
-Zero-touch, zero-server-cost automated publishing pipeline generating:
-- **4 Interactive Client-Side Vibe-Coded B2B Web Apps** (LocalStorage + JSON Backup + Print/PDF + Dark/Light Mode):
-  1. **Clutch** — Driving Instructor & Learner Manager (`apps/clutch-driving-instructor.html`)
-  2. **PropYield Pro** — Commercial NNN vs Residential Rental Analyzer (`apps/commercial-nnn-analyzer.html`)
-  3. **DiviFlow** — HYSA + Global Dividend ETF `$100/Week` Goal & DRIP Planner (`apps/passive-income-planner.html`)
-  4. **PD-POD Studio** — Copyright-Safe Public Domain POD Slogan, SVG Mockup & Margin Engine (`apps/public-domain-pod-studio.html`)
-- **104 Programmatic SEO (pSEO) High-CPC USD Pages** (HYSA, Dividend ETF, Commercial NNN Real Estate, Public Domain POD Blueprints, B2B Micro-SaaS MRR)
-- **Daily Zero-Touch GitHub Actions Pipeline** syncing live ECB/Frankfurter FX rates, running unit tests + automated SEO/link/AdSense audits, and deploying to GitHub Pages.
+Static site built by `microsaas_engine` and deployed to GitHub Pages (`/passive-income-microsaas-autopilot/`):
+- Five page families with a section hub each: savings interest (`hysa/`), dividend income (`dividend/`),
+  rental vs NNN lease (`property/`), SaaS subscribers (`saas/`), public-domain status guides (`pod/`), plus `apps/`.
+- Four browser apps that keep data on the device: Clutch, PropYield, DiviFlow, PD-POD Studio.
+- Shared design system (`microsaas_engine/web/ds/`, byte-identical copies of the hub originals) and an index
+  policy (`index_policy.py`: family hub + 2 variants indexed, the rest canonical; R-01~05, R-16).
+- Checks: `scripts/lint_copy.py dist`, `scripts/check_mobile.py`, `scripts/check_contrast.py --site microsaas`.
 
 ## Local Run & Test
 ```bash

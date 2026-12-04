@@ -1,0 +1,9 @@
+[
+  {"slug": "savings", "nav_label": "예적금·투자", "h1": "예적금·투자", "icon": "piggy-bank", "href": "/pseo-revenue-autopilot/category/savings/"},
+  {"slug": "loan", "nav_label": "대출", "h1": "대출", "icon": "landmark", "href": "/pseo-revenue-autopilot/category/loan/"},
+  {"slug": "salary-tax", "nav_label": "연봉·세금", "h1": "연봉·세금·퇴직금", "icon": "receipt", "href": "/pseo-revenue-autopilot/category/salary-tax/"},
+  {"slug": "realestate", "nav_label": "부동산·청약", "h1": "부동산·청약", "icon": "home", "href": "/pseo-revenue-autopilot/category/realestate/"},
+  {"slug": "gov-support", "nav_label": "정부지원", "h1": "정부지원·창업", "icon": "hand-coins", "href": "/pseo-revenue-autopilot/category/gov-support/"},
+  {"slug": "life", "nav_label": "생활·의료", "h1": "생활·의료·자동차", "icon": "heart-pulse", "href": "/pseo-revenue-autopilot/category/life/"},
+  {"slug": "convert-tools", "nav_label": "변환 도구", "h1": "변환·웹도구", "icon": "repeat", "href": "/pseo-revenue-autopilot/category/convert-tools/"}
+]
