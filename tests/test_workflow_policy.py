@@ -83,6 +83,21 @@ class TestWorkflowPolicy(unittest.TestCase):
         js = jobs((WF_DIR / "daily-microsaas-deploy.yml").read_text(encoding="utf-8"))
         self.assertEqual(set(js), {"build-and-audit", "deploy-pages"})
 
+    def test_no_combined_cache_action_and_repo_own_prefix(self):
+        for wf in workflows():
+            text = wf.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"uses: actions/cache@", wf.name)   # restore/save split only
+            self.assertNotIn("pseo-hashes", text, wf.name)                 # sibling repo's prefix
+        text = (WF_DIR / "daily-microsaas-deploy.yml").read_text(encoding="utf-8")
+        restore = text.index("uses: actions/cache/restore@v4")
+        build = text.index("run: python3 -m microsaas_engine run")
+        save = text.index("uses: actions/cache/save@v4")
+        self.assertLess(restore, build)
+        self.assertLess(build, save)
+        self.assertEqual(text.count("key: microsaas-hashes-${{ github.run_id }}"), 2)
+        self.assertIn("restore-keys: microsaas-hashes-", text)
+        self.assertEqual(text.count("path: data/page_hashes.json"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
