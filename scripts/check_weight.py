@@ -41,7 +41,11 @@ PROFILES = {
     "kaira_index": ((25, 20, 20, 120, 140), 350),
     "dashboard": ((60, 15, 20, 0, 0), 300),
 }
-# Page path globs (relative to ROOT, posix) -> profile, per site. First match wins.
+# Static policy pages and ownership-verification files are not calculator pages: no breakdown profile.
+STATIC_SKIP = [(f"**/{name}", None) for name in (
+    "about.html", "privacy.html", "contact.html", "terms.html", "disclaimer.html", "404.html", "google*.html")]
+# Page path globs (relative to ROOT, posix) -> profile, per site. First match wins. On the calculator
+# sites every other page falls back to calc_tool ("**/*.html"), so a heavy non-index calculator page fails.
 SITE_PAGES = {
     "hub": [
         ("index.html", "hub_index"),
@@ -58,10 +62,12 @@ SITE_PAGES = {
         ("index.html", "calc_home"),
         ("category/*/index.html", "calc_home"),
         ("en/index.html", "calc_home"),
+        *STATIC_SKIP,
         ("**/index.html", "calc_tool"),
+        ("**/*.html", "calc_tool"),
     ],
-    "devtool": [("index.html", "calc_home"), ("**/index.html", "calc_tool")],
-    "microsaas": [("index.html", "calc_home"), ("**/index.html", "calc_tool")],
+    "devtool": [("index.html", "calc_home"), *STATIC_SKIP, ("**/index.html", "calc_tool"), ("**/*.html", "calc_tool")],
+    "microsaas": [("index.html", "calc_home"), *STATIC_SKIP, ("**/index.html", "calc_tool"), ("**/*.html", "calc_tool")],
 }
 
 
