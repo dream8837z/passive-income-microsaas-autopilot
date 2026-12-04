@@ -339,7 +339,7 @@ def build_pod_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
         tags = "".join(f"<li>{esc(t)}</li>" for t in item.etsy_tags)
         others = [(short_name(x.name), f"{bp}/pod/{x.slug}-public-domain-pod-guide.html") for x in PUBLIC_DOMAIN_CATALOG if x.slug != item.slug]
         body = f"""
-{head(f"{name}: public-domain status guide (not legal advice)", f"Creator: {esc(item.creator)}. US status: {esc(item.pd_year)}. Use this page to check what you may print before you list a product, then confirm trademarks yourself.")}
+{head(f"{name}: public-domain status guide (not legal advice)", f"Use this page to check what you may print from {esc(name)} before you list a product, then confirm trademarks yourself. Creator: {esc(item.creator)}. US status: {esc(item.pd_year)}.")}
 {note("ok", f"Done: {esc(item.safe_scope)}")}
 {note("warn", f"Warning: {esc(item.caution)}")}
 <section class="sec" aria-labelledby="sl-t"><h2 id="sl-t">Slogan ideas</h2>
@@ -356,7 +356,7 @@ def build_pod_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
 <section class="sec prose" id="method" aria-labelledby="method-t"><h2 id="method-t">How to use this guide</h2>
 <p>Copyright and trademark are separate. An expired copyright lets you use the original text or drawing, but a company may still hold a trademark on the name or a later design. Check the USPTO trademark search and the marketplace's own rules before you sell.</p>
 </section>
-{source_note("Status notes are a summary for education, not legal advice. Margin figures are example assumptions.")}
+{source_note("US status follows the term rules in U.S. Copyright Office Circular 15a: as of 2026-01-01, works published in 1930 or earlier are in the US public domain. Status notes are a summary for education, not legal advice. Margin figures are example assumptions.")}
 <section class="sec" aria-labelledby="oth-t"><h2 id="oth-t">Other public-domain works</h2>
 {link_list(others, "Other works")}
 </section>"""
