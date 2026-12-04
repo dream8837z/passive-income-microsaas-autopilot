@@ -33,11 +33,11 @@ jobs:
           python-version: "3.12"
 
       - name: Restore page content hashes (R-16 lastmod)
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: data/page_hashes.json
-          key: pseo-hashes-${{ github.run_id }}
-          restore-keys: pseo-hashes-
+          key: microsaas-hashes-${{ github.run_id }}
+          restore-keys: microsaas-hashes-
 
       - name: Run unit & integration tests
         run: python3 -m unittest discover -s tests -v
@@ -59,6 +59,12 @@ jobs:
           GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
           ADSENSE_SLOT_CONTENT: ${{ vars.ADSENSE_SLOT_CONTENT }}
         run: python3 -m microsaas_engine run
+
+      - name: Save page content hashes
+        uses: actions/cache/save@v4
+        with:
+          path: data/page_hashes.json
+          key: microsaas-hashes-${{ github.run_id }}
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

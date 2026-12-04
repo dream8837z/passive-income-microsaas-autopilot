@@ -83,6 +83,37 @@ class TestWorkflowPolicy(unittest.TestCase):
         js = jobs((WF_DIR / "daily-microsaas-deploy.yml").read_text(encoding="utf-8"))
         self.assertEqual(set(js), {"build-and-audit", "deploy-pages"})
 
+    def test_kakao_safe_push_drop_counter_cache(self):
+        """§7.2 ⑤: restore before the safe_push step, save with if: always(), same key, workflow-own prefix."""
+        text = (WF_DIR / "daily-kakao-report.yml").read_text(encoding="utf-8")
+        key = "key: ygg-drops-daily-kakao-report-${{ github.run_id }}"
+        restore = text.index("uses: actions/cache/restore@")
+        commit = text.index("- name: Commit Kakao sent ledger (safe_push)")
+        save = text.index("uses: actions/cache/save@")
+        self.assertLess(restore, commit)
+        self.assertLess(commit, save)
+        self.assertEqual(text.count(key), 2)
+        self.assertIn("restore-keys: |\n            ygg-drops-daily-kakao-report-\n", text)
+        self.assertRegex(text[commit:save], r"SAFE_PUSH_DROPS_FILE: \$\{\{ runner\.temp \}\}/ygg-drops/count")
+        self.assertIn("bash scripts/safe_push.sh", text[commit:save])
+        self.assertRegex(text[text.rindex("- name: Save safe_push drop counter"):save], r"if: always\(\)")
+        self.assertEqual(text.count("${{ runner.temp }}/ygg-drops\n"), 2)
+
+    def test_no_combined_cache_action_and_repo_own_prefix(self):
+        for wf in workflows():
+            text = wf.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"uses: actions/cache@", wf.name)   # restore/save split only
+            self.assertNotIn("pseo-hashes", text, wf.name)                 # sibling repo's prefix
+        text = (WF_DIR / "daily-microsaas-deploy.yml").read_text(encoding="utf-8")
+        restore = text.index("uses: actions/cache/restore@v4")
+        build = text.index("run: python3 -m microsaas_engine run")
+        save = text.index("uses: actions/cache/save@v4")
+        self.assertLess(restore, build)
+        self.assertLess(build, save)
+        self.assertEqual(text.count("key: microsaas-hashes-${{ github.run_id }}"), 2)
+        self.assertIn("restore-keys: microsaas-hashes-", text)
+        self.assertEqual(text.count("path: data/page_hashes.json"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

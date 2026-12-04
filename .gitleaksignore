@@ -1,0 +1,4 @@
+# gitleaks 허용 목록(fingerprint = <commit>:<file>:<rule>:<line>, `gitleaks detect --source . --log-opts=--all` 기준).
+# 아래 항목은 실제 비밀이 아니다: tests/test_kakao_report.py의 가짜 테스트 값(모킹용 환경 변수 문자열)이며
+# 출력에 토큰·PAT가 새지 않는지 단언하는 데 쓰인다. 실제 값은 GitHub Secrets에만 있다.
+1aff91309762297b5c9fcef7dce5f01f74c27d0d:tests/test_kakao_report.py:generic-api-key:177
