@@ -199,6 +199,7 @@ def apply(pages: dict[str, str], summary: Summary, canonical_of) -> dict[str, st
             doc = _ROBOTS_RE.sub('<meta name="robots" content="noindex, follow">', doc, 1)
         if d.status != "index":
             doc = _ADS_RE.sub("", doc)
+            doc = doc.replace(' data-anchor-ad="reserve"', "", 1)
             doc = _AD_SLOT_RE.sub(lambda m: ('<section class="next-calc" aria-labelledby="next-t"><h2 id="next-t">Try next</h2>'
                                              + m.group(1) + "</section>"), doc)
         out[rel] = doc

@@ -57,6 +57,36 @@
     else if (t.closest('.aff-box')) track('aff_click', { placement: 'page', category: t.closest('.aff-box').getAttribute('data-aff-category') || '', page_type: doc.body.getAttribute('data-page-type') || '' });
   });
 
+  // R-08 ad slot: mirror the unit's data-ad-status onto .ad-slot (filled -> label shown, related hidden)
+  var slot = doc.querySelector('.ad-slot'), unit = slot && slot.querySelector('ins.adsbygoogle');
+  if (unit && window.MutationObserver) {
+    var sync = function () { var st = unit.getAttribute('data-ad-status'); if (st) slot.setAttribute('data-ad-status', st); };
+    new MutationObserver(sync).observe(unit, { attributes: true, attributeFilter: ['data-ad-status'] });
+    sync();
+  }
+
+  // R-08 anchor: a bottom-fixed ad (or the 100px test stub) never covers the focused control
+  function anchorH() {
+    var h = 0, els = doc.querySelectorAll('ins.adsbygoogle[data-anchor-status="displayed"],[data-ygg-stub="anchor"]');
+    for (var i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.height > 0 && r.bottom >= window.innerHeight - 1) h = Math.max(h, window.innerHeight - r.top);
+    }
+    return h;
+  }
+  doc.addEventListener('focusin', function (ev) {
+    var el = ev.target;
+    if (!el || !el.getBoundingClientRect || el === doc.body) return;
+    var fix = function () {
+      var h = anchorH();
+      if (!h) return;
+      var r = el.getBoundingClientRect(), limit = window.innerHeight - h - 8;
+      if (r.bottom > limit) window.scrollBy(0, r.bottom - limit);
+    };
+    fix();
+    (window.requestAnimationFrame || setTimeout)(fix);
+  });
+
   // ---------------------------------------------------------------- calculators (.calc[data-calc])
   function digits(s) { return (s.match(/\d/g) || []).length; }
   function normalize(raw, decimal) {

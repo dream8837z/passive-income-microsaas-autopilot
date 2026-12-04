@@ -24,6 +24,7 @@ WEB = Path(__file__).resolve().parent / "web"
 BRAND = "WealthStack"
 DATE_PLACEHOLDER = "__WS_DATE_MODIFIED__"
 ROBOTS_INDEX = '<meta name="robots" content="index, follow">'
+ANCHOR_ATTR = 'data-anchor-ad="reserve"'
 
 # subnav = section hubs (plan 3.3, M-08); slugs are the existing directory names
 SECTIONS: list[dict[str, str]] = [
@@ -407,6 +408,10 @@ def render_page(
             f'<script async src="https://www.googletagmanager.com/gtag/js?id={g}"></script>'
         )
     aff = render_monetization_cta(cfg, rel_path) if kind in ("tool", "app", "hub") else ""
+    # R-08: Auto Ads keeps only the bottom anchor (vignette off, in-page auto placement off on calculator pages;
+    # both are AdSense console settings, U-4). Pages that load the ad script reserve the anchor's 100px at < 768
+    # and app.js keeps the focused control above it. index_policy.apply drops the attribute with the script (R-07).
+    anchor_attr = f' {ANCHOR_ATTR}' if adsense_head else ""
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -431,7 +436,7 @@ def render_page(
   {adsense_head}
   {ga4_head}
 </head>
-<body data-page-type="{esc(kind)}">
+<body data-page-type="{esc(kind)}"{anchor_attr}>
 {header_html(cfg, rel_path)}
 {subnav_html(cfg, rel_path)}
 <main id="main" class="wrap">

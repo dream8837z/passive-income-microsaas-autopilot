@@ -23,7 +23,7 @@ from .autonomous_ops import (
 )
 from .config import SiteConfig, load_config
 from .data_fetcher import fetch_live_market_data
-from .index_policy import apply, decide, load_gsc, update_deprecated
+from .index_policy import GscPrefixError, apply, decide, load_gsc, update_deprecated
 from .pseo_pages import (
     build_core_pages,
     build_section_hubs,
@@ -125,7 +125,10 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
         pages[rel] = html_doc
 
     # 4. index policy (R-01~03, R-07), content-hash lastmod (R-16), sitemap (R-05)
-    gsc = load_gsc(cfg.data_dir, cfg.site_url)
+    try:
+        gsc = load_gsc(cfg.data_dir, cfg.site_url)
+    except GscPrefixError:
+        gsc = None  # R-02: build canonical-only, the audit below reports the CSV and fails the run
     policy = decide(pages, gsc)
     pages = apply(pages, policy, lambda rel: canonical_url(cfg, rel))
 

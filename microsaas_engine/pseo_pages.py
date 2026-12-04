@@ -221,7 +221,7 @@ def build_dividend_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
             cap_net = annual_usd / ((yld / 100) * (1 - DIV_TAX / 100))
             drip10 = calc_drip_projection(25_000, 500, yld, price_growth_pct=4.0, years=10)
             yname = f"{yld:.2f}%"
-            title = f"Dividends for {label_t} at {yname} yield"
+            title = f"{label_t} dividends at {yname} calculator"  # R-15 {Task} calculator
             desc = (f"Enter a monthly income goal, yield and tax rate to see the portfolio you need. {label_t} at a {yname} "
                     f"yield takes about {_usd(cap)} before tax.")
             bench = ("2.97% is an example yield close to a global high-dividend index fund."
@@ -278,9 +278,9 @@ def build_property_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
             c_slug = str(cap).replace(".", "_")
             rel = f"property/nnn-vs-residential-{p_slug}-{c_slug}-cap.html"
             res = calc_property_comparison(price, commercial_cap_rate_pct=cap)
-            title = f"{_usd(price)} NNN lease vs rental at {cap:.1f}% cap"
-            desc = (f"Compare a {_usd(price)} mortgaged rental ({_usd(res['res_net_cashflow_mo'])} a month) with a triple-net "
-                    f"lease bought outright at a {cap:.1f}% cap rate ({_usd(res['comm_net_cashflow_mo'])} a month), before income tax.")
+            title = f"{_usd(price)} NNN vs rental {cap:.1f}% cap calculator"  # R-15, <= 60 with the brand
+            desc = (f"Enter a price and cap rate to compare a mortgaged rental with a triple-net lease. At {_usd(price)} and "
+                    f"{cap:.1f}%: rental {_usd(res['res_net_cashflow_mo'])} a month, NNN lease {_usd(res['comm_net_cashflow_mo'])}.")
             verdict = (note("warn", f"Warning: the mortgaged rental loses {_usd(-res['res_net_cashflow_mo'])} a month before vacancies and repairs.")
                        if res["res_net_cashflow_mo"] < 0 else
                        note("ok", f"Done: the mortgaged rental keeps {_usd(res['res_net_cashflow_mo'])} a month after costs."))
@@ -384,7 +384,7 @@ def build_saas_pages(cfg: SiteConfig, market: dict[str, Any]) -> list[Page]:
         for t_slug, t_label, t_mo in targets:
             rel = f"saas/micro-saas-{price}-mo-for-{t_slug}.html"
             m = calc_microsaas_mrr(price, t_mo, monthly_churn_pct=SAAS_CHURN)
-            title = f"Subscribers for {t_label} at ${price} a month"
+            title = f"Subscribers for {t_label.replace(' a month', '/mo').replace(' a week', '/wk')} at ${price} calculator"  # R-15
             desc = (f"Enter a price, revenue goal and churn to see how many paying customers you need. At ${price} a month, "
                     f"{t_label} takes {m['subs_needed']} subscribers.")
             fields = (

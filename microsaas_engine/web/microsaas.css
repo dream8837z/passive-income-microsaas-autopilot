@@ -70,3 +70,5 @@
 .hidden-input{display:none}
 @media print{.ygg-header,.ygg-subnav,.ygg-footer,.ad-slot,.no-print,.next-calc{display:none!important}}
 .kpi-grid.sec{margin-top:var(--s7)}
+/* R-08: room for an Auto Ads bottom anchor (100px stub at < 768) so it never covers the footer's last links */
+@media (max-width:767px){body[data-anchor-ad]{padding-bottom:100px}}

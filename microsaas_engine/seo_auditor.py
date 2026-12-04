@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import SiteConfig
-from .index_policy import MAX_INDEX
+from .index_policy import FAMILIES, FAMILY_VARIANTS, MAX_INDEX, GscPrefixError, load_gsc
 from .templates import DATE_PLACEHOLDER, base_path
 
 SM = "{http://www.sitemaps.org/schemas/sitemap/0.9}loc"
@@ -36,8 +36,15 @@ def audit_dist(cfg: SiteConfig) -> dict[str, Any]:
     sitemap = _sitemap_locs(dist / "sitemap.xml")
     deprecated = _sitemap_locs(dist / "sitemap-deprecated.xml")
 
+    # R-02: a GSC CSV row outside this site's prefix fails the audit
+    try:
+        load_gsc(cfg.data_dir, cfg.site_url)
+    except GscPrefixError as exc:
+        errors.append(f"data/gsc_pages_microsaas.csv: {exc} (R-02)")
+
     seen_titles: set[str] = set()
     index_count = 0
+    by_dir: dict[str, dict[str, int]] = {}
     for f in html_files:
         content = f.read_text(encoding="utf-8")
         rel = f.relative_to(dist).as_posix()
@@ -70,6 +77,11 @@ def audit_dist(cfg: SiteConfig) -> dict[str, Any]:
             errors.append(f"{rel}: noindex together with a foreign canonical (R-01)")
         is_index = not noindex and not foreign
         index_count += is_index
+        d = rel.split("/", 1)[0] if "/" in rel else ""
+        by_dir.setdefault(d, {"index": 0, "noindex": 0, "canonical": 0})[
+            "index" if is_index else ("canonical" if foreign else "noindex")] += 1
+        if is_index and d in FAMILIES and rel != f"{d}/index.html":
+            by_dir[d]["variants"] = by_dir[d].get("variants", 0) + 1
         if is_index != (self_url in sitemap):
             errors.append(f"{rel}: sitemap membership disagrees with robots/canonical (R-05)")
         if foreign and self_url in deprecated:
@@ -100,12 +112,23 @@ def audit_dist(cfg: SiteConfig) -> dict[str, Any]:
 
     if index_count > MAX_INDEX:
         errors.append(f"index pages {index_count} > {MAX_INDEX} (L-17)")
+    # R-03: microsaas family = hub 1 + variants 2 (GSC-exempt URLs may add more only when the CSV exists)
+    gsc_present = (cfg.data_dir / "gsc_pages_microsaas.csv").exists()
+    for fam in FAMILIES:
+        c = by_dir.get(fam, {})
+        if not gsc_present and c.get("variants", 0) > FAMILY_VARIANTS:
+            errors.append(f"{fam}: {c['variants']} index variants > {FAMILY_VARIANTS} (R-03)")
+    summary_lines = [f"{d or '(root)'}: index {c['index']} / noindex {c['noindex']} / canonical {c['canonical']}"
+                     for d, c in sorted(by_dir.items())]
+    summary_lines.append(f"TOTAL: index {index_count} / pages {len(html_files)}")
 
     status = "PASS" if not errors else "FAIL"
     return {
         "status": status,
         "page_count": len(html_files),
         "index_count": index_count,
+        "index_counts": by_dir,
+        "summary_lines": summary_lines,
         "error_count": len(errors),
         "warning_count": len(warnings),
         "errors": errors[:25],
