@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: pages-${{ github.ref }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 permissions:
@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   build-and-audit:
+    if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -66,6 +67,7 @@ jobs:
 
   deploy-pages:
     needs: build-and-audit
+    if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
