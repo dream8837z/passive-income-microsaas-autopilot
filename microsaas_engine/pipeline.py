@@ -129,7 +129,7 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
         gsc = load_gsc(cfg.data_dir, cfg.site_url)
     except GscPrefixError:
         gsc = None  # R-02: build canonical-only, the audit below reports the CSV and fails the run
-    policy = decide(pages, gsc)
+    policy = decide(pages, gsc, standalone=cfg.is_standalone)
     pages = apply(pages, policy, lambda rel: canonical_url(cfg, rel))
 
     hp = hashes_path(cfg)
@@ -161,12 +161,12 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    indexed = sorted(r for r, d in policy.decisions.items() if d.status == "index")
-    noindexed = sorted(r for r, d in policy.decisions.items() if d.status == "noindex")
+    indexed = sorted(r for r, d in policy.decisions.items() if d.status == "index") if cfg.is_standalone else []
+    noindexed = sorted(r for r, d in policy.decisions.items() if d.status == "noindex") if cfg.is_standalone else []
     url_entries = [f"  <url><loc>{html_lib.escape(canonical_url(cfg, r))}</loc><lastmod>{new[r]['lastmod']}</lastmod></url>"
                    for r in indexed]
     sitemap_head = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-    _write_file(cfg.dist_dir, "sitemap.xml", sitemap_head + "\n".join(url_entries) + "\n</urlset>\n")
+    _write_file(cfg.dist_dir, "sitemap.xml", sitemap_head + "\n".join(url_entries) + ("\n" if url_entries else "") + "</urlset>\n")
     dep = update_deprecated(cfg.data_dir / "deprecated_until.json", noindexed, today)
     _write_file(cfg.dist_dir, "sitemap-deprecated.xml", sitemap_head + "\n".join(
         f"  <url><loc>{html_lib.escape(canonical_url(cfg, r))}</loc><lastmod>{new[r]['lastmod']}</lastmod></url>" for r in sorted(dep)
@@ -176,8 +176,9 @@ def run_pipeline(cfg: SiteConfig | None = None) -> dict[str, Any]:
     bp = base_path(cfg)
     search_rows = [{"t": titles.get(r, ""), "u": page_url(cfg, r), "c": "WealthStack", "site": "microsaas", "lang": "en"}
                    for r in indexed if r in titles]
-    for rel, name, _ in APPS:
-        search_rows.append({"t": name, "u": page_url(cfg, rel), "c": "WealthStack", "site": "microsaas", "lang": "en"})
+    if cfg.is_standalone:
+        for rel, name, _ in APPS:
+            search_rows.append({"t": name, "u": page_url(cfg, rel), "c": "WealthStack", "site": "microsaas", "lang": "en"})
     _write_file(cfg.dist_dir, "search-index.json", json.dumps(search_rows, ensure_ascii=False, separators=(",", ":")))
     llms = [
         "# WealthStack",

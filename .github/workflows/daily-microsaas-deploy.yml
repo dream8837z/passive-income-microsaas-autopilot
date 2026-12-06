@@ -58,6 +58,7 @@ jobs:
           TEMPLATE_PACK_URL: ${{ vars.TEMPLATE_PACK_URL }}
           GA4_MEASUREMENT_ID: ${{ vars.GA4_MEASUREMENT_ID }}
           ADSENSE_SLOT_CONTENT: ${{ vars.ADSENSE_SLOT_CONTENT }}
+          STANDALONE_DOMAIN: ${{ vars.STANDALONE_DOMAIN || '' }}
         run: python3 -m microsaas_engine run
 
       - name: Save page content hashes
