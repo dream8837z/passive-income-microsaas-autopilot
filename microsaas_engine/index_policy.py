@@ -49,7 +49,11 @@ _SCRIPT_RE = re.compile(r"<script\b.*?</script>", re.S)
 _TAG_RE = re.compile(r"<[^>]+>")
 _ROBOTS_RE = re.compile(r'<meta name="robots" content="[^"]*">')
 _CANON_RE = re.compile(r'<link rel="canonical" href="[^"]*">')
-_ADS_RE = re.compile(r'\s*<meta name="google-adsense-account"[^>]*>|\s*<script async src="https://pagead2\.googlesyndication\.com[^"]*"[^>]*></script>')
+_ADS_RE = re.compile(
+    r'\s*<meta name="google-adsense-account"[^>]*>'
+    r'|\s*<script[^>]*pagead2\.googlesyndication\.com[^>]*></script>'
+    r'|\s*<script>\(adsbygoogle=window\.adsbygoogle\|\|\[\]\)\.push\(\{\}\);</script>'
+)
 _AD_SLOT_RE = re.compile(r'<div class="ad-slot"[^>]*><p class="ad-label">Advertisement</p>(<ul class="related".*?</ul>).*?</div>', re.S)
 
 
@@ -136,8 +140,13 @@ def load_gsc(data_dir: Path, site_url: str) -> dict[str, tuple[int, int]] | None
     return out
 
 
-def decide(pages: dict[str, str], gsc: dict[str, tuple[int, int]] | None) -> Summary:
+def decide(pages: dict[str, str], gsc: dict[str, tuple[int, int]] | None, *, standalone: bool = True) -> Summary:
     summary = Summary(gsc_present=gsc is not None)
+    if not standalone:
+        for rel in pages:
+            fam = rel.split("/", 1)[0] if "/" in rel else ""
+            summary.decisions[rel] = Decision(rel, fam, 0.0, "noindex", "", reason="standalone_domain=false")
+        return summary
     exempt = {r for r, (c, i) in (gsc or {}).items() if c >= GSC_MIN_CLICKS or i >= GSC_MIN_IMPRESSIONS}
     fam_pages: dict[str, list[str]] = {f: [] for f in FAMILIES}
     for rel in pages:
