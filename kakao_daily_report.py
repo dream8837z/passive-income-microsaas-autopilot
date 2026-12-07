@@ -67,11 +67,11 @@ MONITORED: list[tuple[str, str, list[tuple[str, float]]]] = [
     ("hub", "dream8837z/dream8837z.github.io", [
         ("daily_autopilot_cloud.yml", 8), ("daily_kakao_report_18kst.yml", 24),
         ("mlops_fleet_evolution.yml", 6), ("weekly_expert_evolution.yml", 12),
-        ("vembit_btc_autopilot.yml", 1),
+        ("vembit_btc_autopilot.yml", 8),
     ]),
-    ("pseo", "dream8837z/pseo-revenue-autopilot", [("daily-pseo-deploy.yml", 6)]),
-    ("tool", "dream8837z/devtool-ai-utility-autopilot", [("daily-toolforge-deploy.yml", 6)]),
-    ("wealth", OWN_REPO, [("daily-microsaas-deploy.yml", 6), ("daily-kakao-report.yml", 24)]),
+    ("pseo", "dream8837z/pseo-revenue-autopilot", [("daily-pseo-deploy.yml", 12)]),
+    ("tool", "dream8837z/devtool-ai-utility-autopilot", [("daily-toolforge-deploy.yml", 168)]),
+    ("wealth", OWN_REPO, [("daily-microsaas-deploy.yml", 24), ("daily-kakao-report.yml", 24)]),
     ("yt", YT_REPO, [("daily_kakao_report.yml", 24), ("daily_shorts_autopilot.yml", 24)]),
     ("shop", "dream8837z/shopping_shorts_automation", [("autopilot.yml", 24)]),
 ]
@@ -183,7 +183,10 @@ def reauth_escalates(hist: dict, needed_runs: int) -> bool:
 def open_alert_issues(gh: Any, repo: str) -> Optional[int]:
     try:
         items = gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []
-        return sum(1 for it in items if "pull_request" not in it)
+        return sum(
+            1 for it in items
+            if "pull_request" not in it and not (repo == OWN_REPO and it.get("title") == ALERT_TITLE)
+        )
     except Exception:
         return None
 
@@ -428,6 +431,19 @@ def upsert_alert_issue(gh: Any, repo: str, body: str) -> str:
         return f"issue_failed:{error_code(exc)}"
 
 
+def close_alert_issue(gh: Any, repo: str, body: str) -> str:
+    try:
+        closed = False
+        for it in gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []:
+            if it.get("title") == ALERT_TITLE and "pull_request" not in it:
+                gh.post(f"/repos/{repo}/issues/{it['number']}/comments", {"body": body})
+                gh.patch(f"/repos/{repo}/issues/{it['number']}", {"state": "closed", "state_reason": "completed"})
+                closed = True
+        return "closed" if closed else "none"
+    except Exception as exc:  # noqa: BLE001
+        return f"issue_close_failed:{error_code(exc)}"
+
+
 # --------------------------------------------------------------------------- main flow
 @dataclass
 class Deps:
@@ -529,6 +545,25 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
             issue_notes.append(f"needs_reauth 반복 ({h['target']}): 3회 연속 또는 72시간 이상, 재인증 필요")
             exit_code = 1
 
+    gh_pat_empty = not env.get("GH_READ_TOKEN", "").strip()
+    private_unknown = (
+        report["youtube"]["status"] == "unknown"
+        or any(
+            r["label"] in ("yt", "shop")
+            and (r["alert_issues"] is None or any(e["status"] == "unknown" for e in r["workflows"]))
+            for r in report["repos"]
+        )
+    )
+    if gh_pat_empty and private_unknown:
+        out(
+            "::warning title=gh_pat_missing::GH_READ_TOKEN missing; private repos (yt/shop) are unreadable with "
+            "GITHUB_TOKEN (add GH_PAT repository secret)"
+        )
+        issue_notes.append(
+            "GH_PAT 시크릿 미설정: 비공개 저장소(youtube-shorts-autopilot, shopping_shorts_automation) 조회에는 "
+            "fine-grained PAT (`GH_PAT`, Actions: Read + Issues: Read + Contents: Read) 등록이 필요합니다."
+        )
+
     for p in probs:
         out(f"::warning title=autopilot-alert::{p}")
     text = render_summary(report, probs)
@@ -542,6 +577,8 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
     issue = "none"
     if (probs or issue_notes) and not dry_run:
         issue = upsert_alert_issue(deps.issue_gh, repo, text + "".join(f"\n- {n}" for n in issue_notes))
+    elif not probs and not issue_notes and not dry_run:
+        issue = close_alert_issue(deps.issue_gh, repo, "### 회복 확인 완료\n\n" + text)
     reauth_out = [{"target": h["target"], "status": "unknown" if h["status"] == "unknown" else
                    ("escalated" if h["escalate"] else "warning"), "streak": h["streak"]} for h in reauth]
     out(json.dumps({"problems": len(probs), "kakao": kakao, "rotation": rotation, "issue": issue,
