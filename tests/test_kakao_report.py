@@ -28,7 +28,7 @@ class FakeGH:
 
     def __init__(self, routes=None, fail_post=False):
         self.routes = routes or {}
-        self.posts, self.puts = [], []
+        self.posts, self.puts, self.patches = [], [], []
         self.fail_post = fail_post
 
     def get(self, path, accept="application/vnd.github+json"):
@@ -107,7 +107,7 @@ class TestCollect(unittest.TestCase):
         routes = healthy_routes()
         repo = "dream8837z/devtool-ai-utility-autopilot"
         routes[f"/repos/{repo}/actions/workflows/daily-toolforge-deploy.yml/runs"] = {
-            "workflow_runs": [run_obj(21, "daily-toolforge-deploy.yml", updated="2026-12-01T00:00:00Z")]}
+            "workflow_runs": [run_obj(21, "daily-toolforge-deploy.yml", updated="2026-11-15T00:00:00Z")]}
         routes[f"/repos/{repo}/actions/runs/21/jobs"] = {"jobs": [{"id": 21}]}
         routes[f"/repos/{repo}/check-runs/21/annotations"] = [{"title": "safe_push_dropped"}, {"title": "needs_reauth"}]
         routes["/repos/dream8837z/youtube-shorts-autopilot/issues"] = [{"number": 1, "title": "autopilot-alert"}]
@@ -340,6 +340,87 @@ class TestRunFlow(unittest.TestCase):
         code, text, issue_gh, _ = self._run(dict(self.env, DRY_RUN="true"), kakao)
         self.assertEqual(kakao.calls, [])
         self.assertEqual(issue_gh.posts, [])
+
+    def test_recovery_closes_open_alert_issue(self):
+        class PatchFakeGH(FakeGH):
+            def patch(self, path, body):
+                self.patches.append((path, body))
+                return {}
+
+        out: list[str] = []
+        routes = healthy_routes()
+        open_issue = [{"number": 3, "title": kr.ALERT_TITLE}]
+        routes[f"/repos/{kr.OWN_REPO}/issues"] = open_issue
+        issue_gh = PatchFakeGH({f"/repos/{kr.OWN_REPO}/issues": open_issue})
+        secrets_gh = FakeGH({f"/repos/{kr.OWN_REPO}/actions/secrets/public-key": {"key": "k", "key_id": "1"}})
+        deps = kr.Deps(read_gh=FakeGH(routes), issue_gh=issue_gh, post_form=KakaoStub(),
+                       gh_factory=lambda pat: secrets_gh, sealer=lambda key, val: "sealed",
+                       ledger_dir=self.ledger, now=NOW)
+        code = kr.run(self.env, deps, out=out.append)
+        text = "\n".join(out)
+        self.assertEqual(code, 0)
+        self.assertIn('"issue": "closed"', text)
+        self.assertEqual(issue_gh.posts[0][0], f"/repos/{kr.OWN_REPO}/issues/3/comments")
+        self.assertIn("회복 확인 완료", issue_gh.posts[0][1]["body"])
+        self.assertEqual(issue_gh.patches, [
+            (f"/repos/{kr.OWN_REPO}/issues/3", {"state": "closed", "state_reason": "completed"}),
+        ])
+
+    def test_gh_pat_missing_emits_warning_and_note(self):
+        routes = {
+            k: v for k, v in healthy_routes().items()
+            if "youtube-shorts-autopilot" not in k and "shopping_shorts_automation" not in k
+        }
+        code, text, issue_gh, _ = self._run(self.env, KakaoStub(), read_routes=routes)
+        self.assertEqual(code, 0)
+        self.assertIn("::warning title=gh_pat_missing::", text)
+        self.assertTrue(any("GH_PAT 시크릿 미설정" in p[1]["body"] for p in issue_gh.posts))
+        # When GH_READ_TOKEN is provided, gh_pat_missing warning does not fire
+        code2, text2, issue_gh2, _ = self._run(dict(self.env, GH_READ_TOKEN="pat-read", GITHUB_RUN_ID="778"),
+                                               KakaoStub(), read_routes=routes)
+        self.assertEqual(code2, 0)
+        self.assertNotIn("::warning title=gh_pat_missing::", text2)
+
+
+class TestCollectReportFixes(unittest.TestCase):
+    def test_weekly_tool_and_daily_wealth_not_falsely_stale(self):
+        routes = healthy_routes()
+        tool = "dream8837z/devtool-ai-utility-autopilot"
+        hub = "dream8837z/dream8837z.github.io"
+        routes[f"/repos/{tool}/actions/workflows/daily-toolforge-deploy.yml/runs"] = {
+            "workflow_runs": [run_obj(201, "daily-toolforge-deploy.yml", updated="2026-12-01T04:30:00Z")]}
+        routes[f"/repos/{tool}/actions/runs/201/jobs"] = {"jobs": [{"id": 201}]}
+        routes[f"/repos/{tool}/check-runs/201/annotations"] = []
+        routes[f"/repos/{kr.OWN_REPO}/actions/workflows/daily-microsaas-deploy.yml/runs"] = {
+            "workflow_runs": [run_obj(202, "daily-microsaas-deploy.yml", updated="2026-12-02T19:30:00Z")]}
+        routes[f"/repos/{kr.OWN_REPO}/actions/runs/202/jobs"] = {"jobs": [{"id": 202}]}
+        routes[f"/repos/{kr.OWN_REPO}/check-runs/202/annotations"] = []
+        routes[f"/repos/{hub}/actions/workflows/vembit_btc_autopilot.yml/runs"] = {
+            "workflow_runs": [run_obj(203, "vembit_btc_autopilot.yml", updated="2026-12-03T00:30:00Z")]}
+        routes[f"/repos/{hub}/actions/runs/203/jobs"] = {"jobs": [{"id": 203}]}
+        routes[f"/repos/{hub}/check-runs/203/annotations"] = []
+        rep = kr.collect(FakeGH(routes), NOW)
+        self.assertEqual(kr.problems(rep), [])
+        verdict = {r["label"]: kr.repo_verdict(r) for r in rep["repos"]}
+        self.assertEqual(verdict["tool"], "OK")
+        self.assertEqual(verdict["wealth"], "OK")
+        self.assertEqual(verdict["hub"], "OK")
+
+    def test_own_summary_alert_issue_ignored_other_alert_counted(self):
+        routes = healthy_routes()
+        routes[f"/repos/{kr.OWN_REPO}/issues"] = [{"number": 3, "title": kr.ALERT_TITLE}]
+        rep = kr.collect(FakeGH(routes), NOW)
+        self.assertEqual(kr.problems(rep), [])
+        verdict = {r["label"]: kr.repo_verdict(r) for r in rep["repos"]}
+        self.assertEqual(verdict["wealth"], "OK")
+        routes[f"/repos/{kr.OWN_REPO}/issues"] = [
+            {"number": 3, "title": kr.ALERT_TITLE},
+            {"number": 9, "title": "other alert"},
+        ]
+        rep2 = kr.collect(FakeGH(routes), NOW)
+        self.assertIn("wealth: autopilot-alert issue open (1)", kr.problems(rep2))
+        verdict2 = {r["label"]: kr.repo_verdict(r) for r in rep2["repos"]}
+        self.assertEqual(verdict2["wealth"], "FAIL")
 
 
 class TestWorkflowYaml(unittest.TestCase):
