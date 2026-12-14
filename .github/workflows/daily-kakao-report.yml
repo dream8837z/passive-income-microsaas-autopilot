@@ -35,6 +35,7 @@ jobs:
           fetch-depth: 0
 
       - name: Validate inputs
+        id: validate
         env:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
@@ -49,9 +50,11 @@ jobs:
         run: python3 -m pip install --user "pynacl==1.5.0"
 
       - name: Unit tests
+        id: tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Collect six repos, rotate Kakao token, send one Kakao message
+        id: send
         env:
           KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
           KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
@@ -62,6 +65,7 @@ jobs:
         run: python3 kakao_daily_report.py
 
       - name: Commit Kakao sent ledger (safe_push)
+        id: ledger
         env:
           COMMIT_PATHS: "kakao_sent"
           COMMIT_MSG: "chore(kakao): sent ledger [skip ci]"
@@ -75,3 +79,35 @@ jobs:
           git add -- kakao_sent
           git diff --cached --quiet || git commit -m "$COMMIT_MSG"
           bash scripts/safe_push.sh
+
+      - name: Alert issue (workflow failed)
+        if: failure()
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STEP_OUTCOMES: "validate=${{ steps.validate.outcome }},tests=${{ steps.tests.outcome }},send=${{ steps.send.outcome }},ledger=${{ steps.ledger.outcome }}"
+          SEND_OUTCOME: ${{ steps.send.outcome }}
+        run: |
+          if [ "$SEND_OUTCOME" = "failure" ]; then
+            title="autopilot-alert: passive kakao report send failed"
+          else
+            title="autopilot-alert: passive kakao report workflow failed"
+          fi
+          body="$(printf '%s\n' \
+            "저장소: ${{ github.repository }}" \
+            "워크플로: ${{ github.workflow }} / Job: ${{ github.job }}" \
+            "실행: $RUN_URL (시도 ${{ github.run_attempt }})" \
+            "SHA: ${{ github.sha }}" \
+            "단계 outcome: $STEP_OUTCOMES" \
+            "send 단계 실패면 카카오 발송 자체가 실패한 것이고, 그 외 단계 실패면 발송 전후 처리 문제입니다.")"
+          echo "::error title=autopilot_failed::$title"
+          printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"
+          gh label create autopilot-alert --color B60205 --force >/dev/null
+          num="$(gh issue list --label autopilot-alert --state open --search "in:title passive kakao" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$body"
+          else
+            gh issue create --title "$title" --label autopilot-alert --body "$body"
+          fi
