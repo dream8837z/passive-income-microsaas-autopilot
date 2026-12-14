@@ -1,0 +1,35 @@
+name: Gitleaks secret scan
+
+# Secret scanning on every PR and push to main. The repository owner is a
+# personal account, so gitleaks-action needs no GITLEAKS_LICENSE (that key
+# is only required for organization-owned repositories). Known false
+# positives are allowlisted by fingerprint in .gitleaksignore.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  gitleaks:
+    if: vars.AUTOPILOT_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false"
