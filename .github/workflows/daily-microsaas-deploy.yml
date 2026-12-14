@@ -73,7 +73,7 @@ jobs:
           key: microsaas-hashes-${{ github.run_id }}
 
       - name: Upload GitHub Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
