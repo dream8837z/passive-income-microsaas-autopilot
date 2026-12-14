@@ -16,6 +16,7 @@ concurrency:
 permissions:
   contents: read
   pages: write
+  issues: write
   id-token: write
 
 jobs:
@@ -23,26 +24,31 @@ jobs:
     if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Restore page content hashes (R-16 lastmod)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: data/page_hashes.json
           key: microsaas-hashes-${{ github.run_id }}
           restore-keys: microsaas-hashes-
 
       - name: Run unit & integration tests
+        id: tests
         run: python3 -m unittest discover -s tests -v
 
       - name: Fetch FX, build the WealthStack site, run the SEO audit
+        id: build
         env:
           DRY_RUN: "false"
           SITE_URL: "https://dream8837z.github.io/passive-income-microsaas-autopilot"
@@ -61,7 +67,7 @@ jobs:
         run: python3 -m microsaas_engine run
 
       - name: Save page content hashes
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: data/page_hashes.json
           key: microsaas-hashes-${{ github.run_id }}
@@ -71,11 +77,43 @@ jobs:
         with:
           path: dist
 
+      - name: Alert issue (workflow failed)
+        if: failure()
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STEP_OUTCOMES: "tests=${{ steps.tests.outcome }},build=${{ steps.build.outcome }}"
+        run: |
+          title="autopilot-alert: passive microsaas build-and-audit failed"
+          body="$(printf '%s\n' \
+            "저장소: ${{ github.repository }}" \
+            "워크플로: ${{ github.workflow }} / Job: ${{ github.job }}" \
+            "실행: $RUN_URL (시도 ${{ github.run_attempt }})" \
+            "SHA: ${{ github.sha }}" \
+            "단계 outcome: $STEP_OUTCOMES" \
+            "로그 원문은 비밀값 유출 위험 때문에 첨부하지 않습니다. 실행 URL의 로그와 진단 아티팩트를 확인하세요.")"
+          echo "::error title=autopilot_failed::$title"
+          echo "### 실패 알림: $title" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$body" >> "$GITHUB_STEP_SUMMARY"
+          gh label create autopilot-alert --color B60205 --force >/dev/null
+          num="$(gh issue list --label autopilot-alert --state open --search "in:title passive microsaas" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$body"
+          else
+            gh issue create --title "$title" --label autopilot-alert --body "$body"
+          fi
+
   deploy-pages:
     needs: build-and-audit
     if: vars.AUTOPILOT_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
