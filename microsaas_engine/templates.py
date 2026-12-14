@@ -166,8 +166,8 @@ def header_html(cfg: SiteConfig, rel: str = "") -> str:
         f'  <a class="ygg-logo" href="{bp}/">{BRAND}</a>\n'
         '  <nav class="ygg-nav" aria-label="Main"><ul role="list">'
         f'<li><a href="{bp}/"{cur}>Calculators</a></li>'
-        '<li><a href="/devtool-ai-utility-autopilot/">Developer tools</a></li>'
-        '<li><a href="/" lang="ko" hreflang="ko">한국어(핀툴랩)</a></li></ul></nav>\n'
+        f'<li><a href="{bp}/apps/">Apps</a></li>'
+        f'<li><a href="{bp}/about.html#contact">Contact</a></li></ul></nav>\n'
         f'  <button type="button" class="theme-toggle" aria-label="Dark mode" aria-pressed="false">{ICON_MOON}</button>\n'
         "</header>"
     )
@@ -216,30 +216,29 @@ def breadcrumb_html(cfg: SiteConfig, crumbs: list[tuple[str, str | None]]) -> st
     )
 
 
-@lru_cache(maxsize=1)
-def _ko_nav() -> list[dict[str, str]]:
-    return json.loads((WEB / "ds" / "nav_links_ko.json").read_text(encoding="utf-8"))
-
-
 def footer_html(cfg: SiteConfig) -> str:
     bp = base_path(cfg)
-    svc = "".join(f'<li><a href="{esc(c["href"])}" lang="ko">{esc(c["nav_label"])}</a></li>' for c in _ko_nav())
-    svc += (
-        '<li><a href="/shortform-agency/" lang="ko">숏폼랩</a></li>'
-        f'<li><a href="{bp}/">WealthStack</a></li>'
-        '<li><a href="/devtool-ai-utility-autopilot/">ToolForge</a></li>'
+    svc = (
+        f'<li><a href="{bp}/hysa/">Savings</a></li>'
+        f'<li><a href="{bp}/dividend/">Dividends</a></li>'
+        f'<li><a href="{bp}/property/">Property</a></li>'
+        f'<li><a href="{bp}/saas/">SaaS</a></li>'
+        f'<li><a href="{bp}/pod/">Public Domain</a></li>'
+        f'<li><a href="{bp}/apps/">Apps</a></li>'
     )
     info = (
-        f'<li><a href="{bp}/about.html">About</a></li><li><a href="/contact.html">Contact</a></li>'
-        f'<li><a href="{bp}/privacy.html">Privacy</a></li><li><a href="{bp}/disclaimer.html">Disclaimer</a></li>'
-        '<li><a href="/">FinToolLab</a></li>'
+        f'<li><a href="{bp}/about.html">About</a></li>'
+        f'<li><a href="{bp}/about.html#contact">Contact</a></li>'
+        f'<li><a href="{bp}/privacy.html">Privacy</a></li>'
+        f'<li><a href="{bp}/disclaimer.html">Disclaimer</a></li>'
+        f'<li><a href="{bp}/terms.html">Terms</a></li>'
     )
     return (
         '<footer class="ygg-footer" lang="en">\n'
-        f'  <nav aria-labelledby="ft-svc"><h2 id="ft-svc">Services</h2><ul>{svc}</ul></nav>\n'
+        f'  <nav aria-labelledby="ft-svc"><h2 id="ft-svc">Calculators</h2><ul>{svc}</ul></nav>\n'
         f'  <nav class="ft-info" aria-labelledby="ft-info"><h2 id="ft-info">Site information</h2><ul>{info}</ul></nav>\n'
         f'  <p>Some links may be affiliate links. <a class="inline" href="{bp}/disclaimer.html#affiliate">Details</a></p>\n'
-        '  <p class="brand-line">A FinToolLab service.</p>\n'
+        f'  <p class="brand-line">{BRAND} calculators and browser apps.</p>\n'
         "</footer>"
     )
 
@@ -273,7 +272,7 @@ def ad_slot_html(cfg: SiteConfig, related: list[tuple[str, str]]) -> str:
     """One `.ad-slot` below the result (plan 3.3); without a unit the related calculators show instead."""
     if not related:
         return ""
-    unit = ad_unit_html(cfg)
+    unit = ad_unit_html(cfg) if cfg.is_standalone else ""
     if unit:
         return (f'<div class="ad-slot" data-ad-status="pending"><p class="ad-label">Advertisement</p>'
                 f"{related_html(related)}{unit}</div>")
@@ -390,7 +389,7 @@ def render_page(
           + json.dumps({"@context": "https://schema.org", "@graph": graph}, ensure_ascii=False)
           + "</script>") if graph else ""
     adsense_head = ""
-    if cfg.adsense_client_id:
+    if cfg.adsense_client_id and cfg.is_standalone:
         cid = esc(cfg.adsense_client_id)
         adsense_head = (f'<meta name="google-adsense-account" content="{cid}">\n  '
                         f'<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client={cid}" '

@@ -565,10 +565,11 @@ def build_core_pages(
 {source_note(fx_note(market))}"""
 
     about_body = f"""
-{head("About WealthStack", "WealthStack is a set of savings, dividend, rental and subscription calculators in English, run by FinToolLab.")}
+{head("About WealthStack", "WealthStack is a set of savings, dividend, rental and subscription calculators in English.")}
 <section class="sec prose"><h2>What you will find here</h2>
-<p>Each calculator shows the formula it uses and labels example assumptions. The browser apps keep your data on your own device. Exchange rates come from the European Central Bank reference rates when the daily update succeeds; otherwise pages say that example values are shown.</p>
-<p>Questions or corrections: use the <a href="/contact.html">contact page</a>.</p></section>"""
+<p>Each calculator shows the formula it uses and labels example assumptions. The browser apps keep your data on your own device. Exchange rates come from the European Central Bank reference rates when the daily update succeeds; otherwise pages say that example values are shown.</p></section>
+<section class="sec prose" id="contact" aria-labelledby="contact-t"><h2 id="contact-t">Contact</h2>
+<p>Questions or corrections: email <a href="mailto:{esc(cfg.contact_email)}">{esc(cfg.contact_email)}</a>.</p></section>"""
 
     privacy_body = f"""
 {head("Privacy policy", "This page explains what data WealthStack stores and which third parties may set cookies.")}
@@ -576,7 +577,7 @@ def build_core_pages(
 <p>The apps save what you type only in your browser's local storage. We do not send learner lists, financial inputs or other records to a server.</p>
 <h2>Advertising and analytics</h2>
 <p>This site may show Google AdSense ads ({esc(cfg.adsense_client_id) or "not configured"}). Google and its partners may use cookies to show ads based on earlier visits. You can turn off personalized ads in Google's ad settings.</p>
-<p>Contact: <a href="/contact.html">contact page</a>.</p></section>"""
+<p>Contact: <a href="{bp}/about.html#contact">contact section</a>.</p></section>"""
 
     disclaimer_body = f"""
 {head("Financial and legal disclaimer", "WealthStack pages are for education and do not give financial, tax or legal advice.")}

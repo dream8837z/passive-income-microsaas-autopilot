@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 HUB = Path(os.environ.get("YGG_HUB_DIR", "/home/user/dream8837z.github.io"))
 SUMS = ROOT / "scripts" / "COMMON_SHA256SUMS"
-SITE_CSS_SHA = "8d972b5e1e2977d503a2feeed497395d47d8f733ce550bc7b9cc3030be6f4d91"  # hub 95fd097
+SITE_CSS_SHA = "64bf6b450d76b41bbbdb1bdb71823c01af192b6d4edcbc139ec258d4adb0e62b"  # hub V2 site.css
 
 
 def sha(p: Path) -> str:

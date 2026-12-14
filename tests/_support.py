@@ -23,21 +23,22 @@ BP = "/passive-income-microsaas-autopilot"
 _STATE: dict = {}
 
 
-def make_cfg(root: Path) -> SiteConfig:
+def make_cfg(root: Path, *, standalone_domain: bool | None = True) -> SiteConfig:
     return SiteConfig(
         site_name="WealthStack", site_url="https://dream8837z.github.io/passive-income-microsaas-autopilot",
         root_portal_url="https://dream8837z.github.io/", kr_hub_url="https://dream8837z.github.io/pseo-revenue-autopilot/",
         adsense_client_id="ca-pub-9014872001634608", contact_email="contact@example.invalid", dry_run=True,
-        dist_dir=root / "dist", data_dir=root / "data")
+        dist_dir=root / "dist", data_dir=root / "data", standalone_domain=standalone_domain)
 
 
 def build(root: Path | None = None, **env) -> tuple[SiteConfig, dict]:
     if root is None:
         root = Path(tempfile.mkdtemp(prefix="ws-test-"))
         atexit.register(shutil.rmtree, root, True)
-    keep = {k: v for k, v in os.environ.items() if not k.startswith(("AFFILIATE", "GA4", "ADSENSE_SLOT", "PAGE_HASHES"))}
+    keep = {k: v for k, v in os.environ.items() if not k.startswith(("AFFILIATE", "GA4", "ADSENSE_SLOT", "PAGE_HASHES", "STANDALONE_DOMAIN"))}
     keep.update({"DRY_RUN": "true", **env})
-    cfg = make_cfg(root)
+    standalone = None if "STANDALONE_DOMAIN" in env else True
+    cfg = make_cfg(root, standalone_domain=standalone)
     with mock.patch.dict(os.environ, keep, clear=True):
         res = run_pipeline(cfg)
     return cfg, res
