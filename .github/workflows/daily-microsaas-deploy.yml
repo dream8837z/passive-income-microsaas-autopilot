@@ -37,7 +37,7 @@ jobs:
           python-version: "3.12"
 
       - name: Restore page content hashes (R-16 lastmod)
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: data/page_hashes.json
           key: microsaas-hashes-${{ github.run_id }}
@@ -67,7 +67,7 @@ jobs:
         run: python3 -m microsaas_engine run
 
       - name: Save page content hashes
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           path: data/page_hashes.json
           key: microsaas-hashes-${{ github.run_id }}
