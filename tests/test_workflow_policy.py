@@ -89,9 +89,15 @@ class TestWorkflowPolicy(unittest.TestCase):
             self.assertNotRegex(text, r"uses: actions/cache@", wf.name)   # restore/save split only
             self.assertNotIn("pseo-hashes", text, wf.name)                 # sibling repo's prefix
         text = (WF_DIR / "daily-microsaas-deploy.yml").read_text(encoding="utf-8")
-        restore = text.index("uses: actions/cache/restore@v4")
+        # Version number is not policy intent (Dependabot bumps it); require the
+        # split restore/save actions at any major version, in order around build.
+        restore_m = re.search(r"uses: actions/cache/restore@v\d+", text)
+        save_m = re.search(r"uses: actions/cache/save@v\d+", text)
+        self.assertIsNotNone(restore_m, "cache restore step missing")
+        self.assertIsNotNone(save_m, "cache save step missing")
+        restore = restore_m.start()
         build = text.index("run: python3 -m microsaas_engine run")
-        save = text.index("uses: actions/cache/save@v4")
+        save = save_m.start()
         self.assertLess(restore, build)
         self.assertLess(build, save)
         self.assertEqual(text.count("key: microsaas-hashes-${{ github.run_id }}"), 2)
