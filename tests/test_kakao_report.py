@@ -423,6 +423,44 @@ class TestCollectReportFixes(unittest.TestCase):
         self.assertEqual(verdict2["wealth"], "FAIL")
 
 
+class TestWeeklyFailureSummary(unittest.TestCase):
+    def test_aggregates_last_7_days_excluding_cancelled_and_old(self):
+        routes = healthy_routes()
+        repo = "dream8837z/pseo-revenue-autopilot"
+        wf = "daily-pseo-deploy.yml"
+        routes[f"/repos/{repo}/actions/workflows/{wf}/runs"] = {"workflow_runs": [
+            run_obj(501, wf, "success", updated="2026-12-03T06:00:00Z"),
+            run_obj(502, wf, "failure", updated="2026-12-02T06:00:00Z"),
+            run_obj(503, wf, "timed_out", updated="2026-12-01T06:00:00Z"),
+            run_obj(504, wf, "cancelled", updated="2026-12-01T05:00:00Z"),
+            run_obj(505, wf, "success", updated="2026-11-20T06:00:00Z"),  # outside 7 days
+        ]}
+        routes[f"/repos/{repo}/actions/runs/501/jobs"] = {"jobs": [{"id": 501}]}
+        routes[f"/repos/{repo}/check-runs/501/annotations"] = []
+        rep = kr.collect(FakeGH(routes), NOW)
+        weekly = rep["weekly"]
+        # 11 other monitored workflows contribute 1 success each.
+        self.assertEqual((weekly["success"], weekly["failure"], weekly["other"]), (12, 2, 1))
+        self.assertEqual(weekly["decided"], 14)
+        self.assertAlmostEqual(weekly["failure_rate"], 2 / 14)
+        self.assertEqual(weekly["unknown_workflows"], 0)
+        summary = kr.render_summary(rep, [])
+        self.assertIn("최근 7일 워크플로 실패율", summary)
+        # NOW is a Thursday (KST): no weekly line in the daily Kakao message.
+        self.assertNotIn("주간(7일)", kr.render_kakao(rep, 0))
+
+    def test_monday_kakao_includes_weekly_and_api_failure_is_unknown(self):
+        monday = datetime(2026, 12, 7, 9, 30, tzinfo=timezone.utc)  # Monday 18:30 KST
+        rep = kr.collect(FakeGH(healthy_routes()), monday)
+        self.assertTrue(rep["weekly"]["is_monday_kst"])
+        self.assertIn("주간(7일) 실패 0/12 (0%)", kr.render_kakao(rep, 0))
+        rep_unknown = kr.collect(FakeGH({}), monday)
+        self.assertIsNone(rep_unknown["weekly"]["failure_rate"])
+        self.assertEqual(rep_unknown["weekly"]["unknown_workflows"],
+                         sum(len(wfs) for _l, _r, wfs in kr.MONITORED))
+        self.assertIn("주간(7일) 실패 -", kr.render_kakao(rep_unknown, 0))
+
+
 class TestWorkflowYaml(unittest.TestCase):
     def setUp(self):
         try:
