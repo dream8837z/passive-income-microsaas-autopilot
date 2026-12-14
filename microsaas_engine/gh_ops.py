@@ -52,6 +52,9 @@ class GitHubClient:
     def put(self, path: str, body: dict) -> Any:
         return self.request("PUT", path, body)
 
+    def patch(self, path: str, body: dict) -> Any:
+        return self.request("PATCH", path, body)
+
 
 def error_code(exc: BaseException) -> str:
     """Status code or exception class only (never the message, which could echo request data)."""

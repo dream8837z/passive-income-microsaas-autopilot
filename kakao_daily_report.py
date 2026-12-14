@@ -10,6 +10,9 @@ Per monitored workflow it reads (GitHub REST):
   * check-run annotations titled `needs_reauth` / `safe_push_dropped`
   * dead-man: hours since that run vs. the expected schedule period
 plus open `autopilot-alert` issues per repository and the last real YouTube upload (ytshorts history).
+It also aggregates a rolling 7-day workflow failure rate over the monitored workflows
+(completed runs via the Actions API; cancelled/neutral/skipped are excluded from the rate),
+shown in the step summary every day and in the Kakao message on Mondays (KST).
 
 M-02 token rotation happens in the same step: when Kakao returns a new refresh token it is written
 back to the `KAKAO_REFRESH_TOKEN` repository secret with `GH_SECRETS_PAT` (sealed box, PyNaCl). The new
@@ -67,16 +70,20 @@ MONITORED: list[tuple[str, str, list[tuple[str, float]]]] = [
     ("hub", "dream8837z/dream8837z.github.io", [
         ("daily_autopilot_cloud.yml", 8), ("daily_kakao_report_18kst.yml", 24),
         ("mlops_fleet_evolution.yml", 6), ("weekly_expert_evolution.yml", 12),
-        ("vembit_btc_autopilot.yml", 1),
+        ("vembit_btc_autopilot.yml", 8),
     ]),
-    ("pseo", "dream8837z/pseo-revenue-autopilot", [("daily-pseo-deploy.yml", 6)]),
-    ("tool", "dream8837z/devtool-ai-utility-autopilot", [("daily-toolforge-deploy.yml", 6)]),
-    ("wealth", OWN_REPO, [("daily-microsaas-deploy.yml", 6), ("daily-kakao-report.yml", 24)]),
+    ("pseo", "dream8837z/pseo-revenue-autopilot", [("daily-pseo-deploy.yml", 12)]),
+    ("tool", "dream8837z/devtool-ai-utility-autopilot", [("daily-toolforge-deploy.yml", 168)]),
+    ("wealth", OWN_REPO, [("daily-microsaas-deploy.yml", 24), ("daily-kakao-report.yml", 24)]),
     ("yt", YT_REPO, [("daily_kakao_report.yml", 24), ("daily_shorts_autopilot.yml", 24)]),
     ("shop", "dream8837z/shopping_shorts_automation", [("autopilot.yml", 24)]),
 ]
 
 FAIL_STATES = {"failure", "timed_out", "startup_failure", "action_required", "stale", "disabled_inactivity"}
+# Rolling weekly failure-rate summary (stage 2): completed runs from the last 7 days.
+WEEKLY_WINDOW_DAYS = 7
+WEEKLY_RUNS_PER_PAGE = 100
+WEEKLY_FAILURE_CONCLUSIONS = {"failure", "timed_out", "startup_failure", "action_required"}
 
 
 def _parse_ts(value: Any) -> Optional[datetime]:
@@ -183,7 +190,10 @@ def reauth_escalates(hist: dict, needed_runs: int) -> bool:
 def open_alert_issues(gh: Any, repo: str) -> Optional[int]:
     try:
         items = gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []
-        return sum(1 for it in items if "pull_request" not in it)
+        return sum(
+            1 for it in items
+            if "pull_request" not in it and not (repo == OWN_REPO and it.get("title") == ALERT_TITLE)
+        )
     except Exception:
         return None
 
@@ -212,6 +222,59 @@ def last_youtube_upload(gh: Any, now: datetime) -> dict:
     return {"status": "stale" if hours > YT_STALE_HOURS else "ok", "at": best.isoformat(), "hours": hours}
 
 
+def weekly_failure_summary(gh: Any, now: datetime, current_run_id: str = "") -> dict:
+    """Rolling 7-day success/failure counts per monitored workflow (Actions API).
+
+    Only completed runs created within the window count. The failure rate is
+    failures / (successes + failures); cancelled/neutral/skipped runs are
+    reported as "other" and excluded from the rate. A workflow whose run list
+    cannot be read counts as unknown, never as zero failures.
+    """
+    since = now - timedelta(days=WEEKLY_WINDOW_DAYS)
+    weekly: dict[str, Any] = {
+        "window_days": WEEKLY_WINDOW_DAYS,
+        "is_monday_kst": now.astimezone(KST).weekday() == 0,
+        "success": 0, "failure": 0, "other": 0, "total": 0, "decided": 0,
+        "failure_rate": None, "unknown_workflows": 0, "truncated_workflows": 0,
+        "repos": [],
+    }
+    for label, repo, wfs in MONITORED:
+        entry = {"label": label, "repo": repo, "success": 0, "failure": 0,
+                 "other": 0, "total": 0, "unknown_workflows": 0}
+        for wf, _period_h in wfs:
+            try:
+                runs = (gh.get(f"/repos/{repo}/actions/workflows/{wf}/runs"
+                               f"?status=completed&per_page={WEEKLY_RUNS_PER_PAGE}") or {}).get("workflow_runs")
+                if not isinstance(runs, list):
+                    raise ValueError("schema")
+            except Exception:
+                entry["unknown_workflows"] += 1
+                weekly["unknown_workflows"] += 1
+                continue
+            if len(runs) >= WEEKLY_RUNS_PER_PAGE:
+                oldest = _parse_ts(runs[-1].get("created_at") or runs[-1].get("updated_at"))
+                if oldest is not None and oldest >= since:
+                    weekly["truncated_workflows"] += 1
+            for run in runs:
+                if str(run.get("id")) == str(current_run_id or ""):
+                    continue
+                ts = _parse_ts(run.get("created_at") or run.get("updated_at"))
+                if ts is None or ts < since or ts > now:
+                    continue
+                concl = str(run.get("conclusion") or "unknown")
+                key = "success" if concl == "success" else (
+                    "failure" if concl in WEEKLY_FAILURE_CONCLUSIONS else "other")
+                entry[key] += 1
+                entry["total"] += 1
+                weekly[key] += 1
+                weekly["total"] += 1
+        weekly["repos"].append(entry)
+    weekly["decided"] = weekly["success"] + weekly["failure"]
+    if weekly["decided"]:
+        weekly["failure_rate"] = weekly["failure"] / weekly["decided"]
+    return weekly
+
+
 def collect(gh: Any, now: Optional[datetime] = None, current_run_id: str = "", heal_gh: Any = None) -> dict:
     now = now or datetime.now(timezone.utc)
     report: dict[str, Any] = {"checked_at": now.astimezone(KST).strftime("%Y-%m-%d %H:%M KST"), "repos": []}
@@ -229,6 +292,7 @@ def collect(gh: Any, now: Optional[datetime] = None, current_run_id: str = "", h
     report["youtube"] = last_youtube_upload(gh, now)
     report["safe_push_dropped"] = sum(e["safe_push_dropped"] for r in report["repos"] for e in r["workflows"])
     report["needs_reauth"] = sum(e["needs_reauth"] for r in report["repos"] for e in r["workflows"])
+    report["weekly"] = weekly_failure_summary(gh, now, current_run_id)
     return report
 
 
@@ -273,6 +337,13 @@ def render_kakao(report: dict, problem_count: int) -> str:
     lines = [head]
     for r in report["repos"]:
         lines.append(f"{r['label']} {repo_verdict(r)} {_hours_short(r)}")
+    weekly = report.get("weekly") or {}
+    if weekly.get("is_monday_kst"):
+        if weekly.get("failure_rate") is None:
+            lines.append(f"주간(7일) 실패 - (unknown {weekly.get('unknown_workflows', 0)})")
+        else:
+            lines.append(f"주간(7일) 실패 {weekly['failure']}/{weekly['decided']} "
+                         f"({weekly['failure_rate'] * 100:.0f}%)")
     yt = report["youtube"]
     lines.append("업로드 " + (f"{yt['hours']:.0f}h 전" if yt["hours"] is not None else yt["status"]))
     return "\n".join(lines)[:200]
@@ -285,6 +356,25 @@ def render_summary(report: dict, probs: list[str]) -> str:
         for e in r["workflows"]:
             link = f"[run]({e['url']})" if e["url"] else "-"
             lines.append(f"| {r['label']} | {e['workflow']} | {e['status']} | {e['hours'] if e['hours'] is not None else '-'} | {link} |")
+    weekly = report.get("weekly") or {}
+    if weekly:
+        lines += ["", f"### 최근 {weekly.get('window_days', 7)}일 워크플로 실패율", "",
+                  "| 저장소 | 성공 | 실패 | 기타 | 실패율 |", "|---|---|---|---|---|"]
+        for r in weekly.get("repos", []):
+            decided = r["success"] + r["failure"]
+            rate = f"{r['failure'] / decided * 100:.0f}%" if decided else "-"
+            lines.append(f"| {r['label']} | {r['success']} | {r['failure']} | {r['other']} | {rate} |")
+        total_rate = (f"{weekly['failure_rate'] * 100:.0f}%"
+                      if weekly.get("failure_rate") is not None else "-")
+        lines.append(f"| 전체 | {weekly.get('success', 0)} | {weekly.get('failure', 0)} | "
+                     f"{weekly.get('other', 0)} | {total_rate} |")
+        lines.append("")
+        lines.append("- 실패율 = 실패 / (성공+실패); cancelled/neutral/skipped는 기타로 제외")
+        if weekly.get("unknown_workflows"):
+            lines.append(f"- 조회 실패 워크플로: {weekly['unknown_workflows']}개 (0으로 세지 않음)")
+        if weekly.get("truncated_workflows"):
+            lines.append(f"- 최근 {WEEKLY_RUNS_PER_PAGE}건 상한에 걸린 워크플로: "
+                         f"{weekly['truncated_workflows']}개 (집계가 일부일 수 있음)")
     yt = report["youtube"]
     lines += ["", f"- YouTube 마지막 업로드: {yt['at'] or yt['status']}",
               f"- safe_push_dropped: {report['safe_push_dropped']}", f"- needs_reauth: {report['needs_reauth']}"]
@@ -428,6 +518,19 @@ def upsert_alert_issue(gh: Any, repo: str, body: str) -> str:
         return f"issue_failed:{error_code(exc)}"
 
 
+def close_alert_issue(gh: Any, repo: str, body: str) -> str:
+    try:
+        closed = False
+        for it in gh.get(f"/repos/{repo}/issues?state=open&labels={ALERT_LABEL}&per_page=50") or []:
+            if it.get("title") == ALERT_TITLE and "pull_request" not in it:
+                gh.post(f"/repos/{repo}/issues/{it['number']}/comments", {"body": body})
+                gh.patch(f"/repos/{repo}/issues/{it['number']}", {"state": "closed", "state_reason": "completed"})
+                closed = True
+        return "closed" if closed else "none"
+    except Exception as exc:  # noqa: BLE001
+        return f"issue_close_failed:{error_code(exc)}"
+
+
 # --------------------------------------------------------------------------- main flow
 @dataclass
 class Deps:
@@ -529,6 +632,25 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
             issue_notes.append(f"needs_reauth 반복 ({h['target']}): 3회 연속 또는 72시간 이상, 재인증 필요")
             exit_code = 1
 
+    gh_pat_empty = not env.get("GH_READ_TOKEN", "").strip()
+    private_unknown = (
+        report["youtube"]["status"] == "unknown"
+        or any(
+            r["label"] in ("yt", "shop")
+            and (r["alert_issues"] is None or any(e["status"] == "unknown" for e in r["workflows"]))
+            for r in report["repos"]
+        )
+    )
+    if gh_pat_empty and private_unknown:
+        out(
+            "::warning title=gh_pat_missing::GH_READ_TOKEN missing; private repos (yt/shop) are unreadable with "
+            "GITHUB_TOKEN (add GH_PAT repository secret)"
+        )
+        issue_notes.append(
+            "GH_PAT 시크릿 미설정: 비공개 저장소(youtube-shorts-autopilot, shopping_shorts_automation) 조회에는 "
+            "fine-grained PAT (`GH_PAT`, Actions: Read + Issues: Read + Contents: Read) 등록이 필요합니다."
+        )
+
     for p in probs:
         out(f"::warning title=autopilot-alert::{p}")
     text = render_summary(report, probs)
@@ -542,6 +664,8 @@ def run(env: dict[str, str], deps: Deps, out: Callable[[str], None] = print) -> 
     issue = "none"
     if (probs or issue_notes) and not dry_run:
         issue = upsert_alert_issue(deps.issue_gh, repo, text + "".join(f"\n- {n}" for n in issue_notes))
+    elif not probs and not issue_notes and not dry_run:
+        issue = close_alert_issue(deps.issue_gh, repo, "### 회복 확인 완료\n\n" + text)
     reauth_out = [{"target": h["target"], "status": "unknown" if h["status"] == "unknown" else
                    ("escalated" if h["escalate"] else "warning"), "streak": h["streak"]} for h in reauth]
     out(json.dumps({"problems": len(probs), "kakao": kakao, "rotation": rotation, "issue": issue,
